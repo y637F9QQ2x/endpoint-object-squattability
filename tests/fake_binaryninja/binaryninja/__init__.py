@@ -632,12 +632,30 @@ class Function:
         return self._hlil
 
 
+@dataclass
+class ReferenceSource:
+    function: Optional["Function"]
+    arch: Any
+    address: int
+
+
 class BinaryView:
-    def __init__(self, start: int = 0) -> None:
+    def __init__(self, start: int = 0, address_size: int = 8) -> None:
         self._start = start
+        self._address_size = address_size
         self._functions: List[Function] = []
         self._symbols: Dict[int, Symbol] = {}
+        self._extra_symbols: List[Symbol] = []
+        self._data: List[Tuple[int, bytes, bool]] = []
         self.reports: List[Tuple[str, str, str]] = []
+        self.code_ref_calls: List[int] = []
+        self.fail_symbols = False
+        self.fail_code_refs = False
+        self.fail_reads = False
+
+    @property
+    def address_size(self) -> int:
+        return self._address_size
 
     @property
     def start(self) -> int:
@@ -656,11 +674,59 @@ class BinaryView:
     def define_symbol(self, address: int, name: str, short_name: Optional[str] = None) -> None:
         self._symbols[address] = Symbol(address, name, short_name)
 
+    def define_extra_symbol(self, address: int, name: str) -> None:
+        """A second symbol at an address (``get_symbol_at`` still returns the first one)."""
+        self._extra_symbols.append(Symbol(address, name))
+
     def get_symbol_at(self, addr: int, arch: Any = None) -> Optional[Symbol]:
         return self._symbols.get(addr)
 
+    def get_symbols(self, start: Optional[int] = None, length: Optional[int] = None,
+                    namespace: Any = None) -> List[Symbol]:
+        if self.fail_symbols:
+            raise RuntimeError("symbol list unavailable")
+        return list(self._symbols.values()) + list(self._extra_symbols)
+
+    def get_code_refs(self, addr: int, length: Optional[int] = None, max_items: Optional[int] = None):
+        """References from High Level IL constant pointers to ``addr`` (the fake's code refs)."""
+        if self.fail_code_refs:
+            raise RuntimeError("code references unavailable")
+        self.code_ref_calls.append(addr)
+        for function in self._functions:
+            for node in _walk(function.hlil.root):
+                if node.operation == HighLevelILOperation.HLIL_CONST_PTR and node.constant == addr:
+                    yield ReferenceSource(function, None, node.address)
+
     def get_functions_containing(self, addr: int, plat: Any = None) -> List[Function]:
-        return [f for f in self._functions if f.start == addr]
+        """Functions starting at ``addr`` or holding a High Level IL node at ``addr``."""
+        return [f for f in self._functions
+                if f.start == addr or any(node.address == addr for node in _walk(f.hlil.root))]
+
+    def map_data(self, address: int, data: bytes, writable: bool = False) -> None:
+        """Back ``data`` at ``address`` (test helper; the real view maps segments)."""
+        self._data.append((address, bytes(data), writable))
+
+    def _region(self, addr: int) -> Optional[Tuple[int, bytes, bool]]:
+        for start, data, writable in self._data:
+            if start <= addr < start + len(data):
+                return start, data, writable
+        return None
+
+    def is_offset_readable(self, addr: int) -> bool:
+        return self._region(addr) is not None
+
+    def is_offset_writable(self, addr: int) -> bool:
+        region = self._region(addr)
+        return region is not None and region[2]
+
+    def read(self, addr: int, length: int) -> bytes:
+        if self.fail_reads:
+            raise RuntimeError("read failed")
+        region = self._region(addr)
+        if region is None:
+            return b""
+        start, data, _writable = region
+        return data[addr - start: addr - start + length]
 
     def show_markdown_report(self, title: str, contents: str, plaintext: str = "") -> None:
         self.reports.append((title, contents, plaintext))

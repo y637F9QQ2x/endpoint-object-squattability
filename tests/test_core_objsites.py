@@ -172,3 +172,185 @@ def test_oversized_api_is_rejected_quickly_as_parse_error():
     # A long but tracked-prefix string with no 'kind' is still bounded before obj_kind runs.
     with pytest.raises(ParseError):
         parse_objects([{"api": "x" * (256 + 1), "addr": 0}])
+
+
+# --------------------------------------------------------------------------- additional creation calls
+
+
+@pytest.mark.parametrize(
+    "api, kind",
+    [
+        ("NtCreateNamedPipeFile", OBJ_PIPE),
+        ("ZwCreateNamedPipeFile", OBJ_PIPE),
+        ("CreateMailslotA", OBJ_OTHER),
+        ("CreateMailslotW", OBJ_OTHER),
+        ("NtCreateMailslotFile", OBJ_OTHER),
+        ("ZwCreateMailslotFile", OBJ_OTHER),
+        ("CreateSemaphoreExA", "semaphore"),
+        ("CreateWaitableTimerExA", "timer"),
+        ("CreateFileMappingNumaA", "section"),
+        ("CreateFileMappingFromApp", "section"),
+        ("CreateFileMapping2", "section"),
+        ("NtCreateTimer2", "timer"),
+        ("ZwCreateTimer2", "timer"),
+        ("NtCreateKeyedEvent", OBJ_OTHER),
+        ("NtCreateSymbolicLinkObject", OBJ_OTHER),
+        ("ZwCreateSymbolicLinkObject", OBJ_OTHER),
+        ("NtCreateDirectoryObject", OBJ_OTHER),
+        ("NtCreateDirectoryObjectEx", OBJ_OTHER),
+        ("ZwAlpcCreatePort", OBJ_PORT),
+        ("ZwCreatePort", OBJ_PORT),
+        ("ZwCreateWaitablePort", OBJ_PORT),
+        ("ZwCreateEvent", OBJ_EVENT),
+        ("ZwCreateMutant", "mutex"),
+        ("ZwCreateSection", "section"),
+        ("ZwCreateSectionEx", "section"),
+        ("ZwCreateSemaphore", "semaphore"),
+        ("ZwCreateTimer", "timer"),
+        ("ZwCreateJobObject", "job"),
+    ],
+)
+def test_obj_kind_covers_the_additional_creation_calls(api, kind):
+    assert obj_kind(api) == kind
+
+
+def test_every_native_call_has_both_spellings_and_an_existing_kind():
+    from endpoint_object_squattability.core.model import OBJECT_KINDS
+
+    for stem, kind in objsites.NATIVE_KINDS:
+        assert kind in OBJECT_KINDS
+        assert obj_kind("Nt" + stem) == kind and obj_kind("Zw" + stem) == kind
+
+
+def test_existing_native_names_keep_their_kinds():
+    assert obj_kind("NtAlpcCreatePort") == OBJ_PORT
+    assert obj_kind("AlpcCreatePort") == OBJ_PORT
+    assert obj_kind("NtCreatePort") == OBJ_PORT
+    assert obj_kind("NtCreateWaitablePort") == OBJ_PORT
+    assert obj_kind("NtCreateMutant") == "mutex"
+    assert obj_kind("NtCreateJobObject") == "job"
+
+
+def test_native_pipe_with_unresolved_flags_is_a_low_review_row():
+    (row,) = _classify([{"api": "NtCreateNamedPipeFile", "addr": 0x10}])
+    assert row.category == CATEGORY_PIPE and row.severity == "low"
+
+
+def test_mailslot_with_null_sd_reports_and_unknown_sd_stays_quiet():
+    rows = _classify(
+        [
+            {"api": "CreateMailslotW", "addr": 0x10, "security": SD_NULL, "name": "\\\\.\\mailslot\\m"},
+            {"api": "NtCreateMailslotFile", "addr": 0x14},
+        ]
+    )
+    assert len(rows) == 1 and rows[0].addr == 0x10 and rows[0].severity == "medium"
+
+
+# --------------------------------------------------------------------------- pipe instance correlation
+
+_PIPE = "\\\\.\\pipe\\srv"
+
+
+def test_later_unguarded_instance_of_a_guarded_pipe_is_low():
+    rows = _classify(
+        [
+            {"api": "CreateNamedPipeW", "addr": 0x20, "flags": 0x3, "name": _PIPE},
+            {"api": "CreateNamedPipeW", "addr": 0x10, "flags": 0x3 | FILE_FLAG_FIRST_PIPE_INSTANCE, "name": _PIPE},
+        ]
+    )
+    (row,) = rows
+    assert row.category == CATEGORY_PIPE and row.addr == 0x20 and row.severity == "low"
+    assert "first instance guarded at 0x10" in row.message
+
+
+def test_correlation_ignores_case_and_slash_direction_and_picks_the_lowest_guard():
+    rows = _classify(
+        [
+            {"api": "CreateNamedPipeW", "addr": 0x30, "flags": FILE_FLAG_FIRST_PIPE_INSTANCE, "name": "//./PIPE/Srv"},
+            {"api": "CreateNamedPipeW", "addr": 0x10, "flags": FILE_FLAG_FIRST_PIPE_INSTANCE, "name": _PIPE},
+            {"api": "CreateNamedPipeA", "addr": 0x20, "flags": 0, "name": "\\\\.\\Pipe\\SRV"},
+        ]
+    )
+    (row,) = rows
+    assert row.addr == 0x20 and row.severity == "low" and "guarded at 0x10" in row.message
+
+
+def test_unguarded_pipe_with_a_different_name_stays_high():
+    rows = _classify(
+        [
+            {"api": "CreateNamedPipeW", "addr": 0x10, "flags": FILE_FLAG_FIRST_PIPE_INSTANCE, "name": _PIPE},
+            {"api": "CreateNamedPipeW", "addr": 0x20, "flags": 0, "name": "\\\\.\\pipe\\other"},
+        ]
+    )
+    (row,) = rows
+    assert row.addr == 0x20 and row.severity == "high"
+
+
+def test_unresolved_names_are_never_correlated():
+    rows = _classify(
+        [
+            {"api": "CreateNamedPipeW", "addr": 0x10, "flags": FILE_FLAG_FIRST_PIPE_INSTANCE, "anonymous": False},
+            {"api": "CreateNamedPipeW", "addr": 0x20, "flags": 0, "anonymous": False},
+        ]
+    )
+    (row,) = rows
+    assert row.addr == 0x20 and row.severity == "high"
+
+
+def test_unresolved_flags_with_a_guarded_twin_stay_a_low_review_row():
+    rows = _classify(
+        [
+            {"api": "CreateNamedPipeW", "addr": 0x10, "flags": FILE_FLAG_FIRST_PIPE_INSTANCE, "name": _PIPE},
+            {"api": "CreateNamedPipeW", "addr": 0x20, "name": _PIPE},
+        ]
+    )
+    (row,) = rows
+    assert row.severity == "low" and "unresolved dwOpenMode" in row.message
+
+
+def test_an_anonymous_guarded_site_does_not_vouch_for_others():
+    rows = _classify(
+        [
+            {"api": "CreateNamedPipeW", "addr": 0x10, "flags": FILE_FLAG_FIRST_PIPE_INSTANCE, "name": _PIPE,
+             "anonymous": True},
+            {"api": "CreateNamedPipeW", "addr": 0x20, "flags": 0, "name": _PIPE},
+        ]
+    )
+    (row,) = rows
+    assert row.addr == 0x20 and row.severity == "high"
+
+
+# --------------------------------------------------------------------------- permissive pipe DACL
+
+
+def test_permissive_pipe_dacl_reports_instance_squatting_even_when_guarded():
+    rows = _classify(
+        [{"api": "CreateNamedPipeW", "addr": 0x10, "flags": FILE_FLAG_FIRST_PIPE_INSTANCE, "name": _PIPE,
+          "security": SD_PERMISSIVE}]
+    )
+    (row,) = rows
+    assert row.category == CATEGORY_OBJECT and row.kind == OBJ_PIPE and row.severity == "high"
+    assert "FILE_CREATE_PIPE_INSTANCE" in row.message
+
+
+def test_permissive_unguarded_pipe_reports_both_rows():
+    rows = _classify(
+        [{"api": "CreateNamedPipeW", "addr": 0x10, "flags": 0, "name": _PIPE, "security": SD_PERMISSIVE}]
+    )
+    assert sorted(row.category for row in rows) == sorted([CATEGORY_PIPE, CATEGORY_OBJECT])
+
+
+@pytest.mark.parametrize("security", [SD_NULL, SD_PRESENT, SD_UNKNOWN])
+def test_non_permissive_pipe_security_adds_no_object_row(security):
+    rows = _classify(
+        [{"api": "CreateNamedPipeW", "addr": 0x10, "flags": FILE_FLAG_FIRST_PIPE_INSTANCE, "name": _PIPE,
+          "security": security}]
+    )
+    assert rows == []
+
+
+def test_anonymous_permissive_pipe_is_skipped():
+    rows = _classify(
+        [{"api": "CreateNamedPipeW", "addr": 0x10, "flags": 0, "security": SD_PERMISSIVE, "anonymous": True}]
+    )
+    assert rows == []

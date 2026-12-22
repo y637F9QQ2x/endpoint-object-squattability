@@ -9,23 +9,28 @@ Ninja object or a byte.
 
 The collection is deliberately conservative: a flag or security-descriptor operand is read
 only when it resolves to a constant at the call site; anything computed through a variable
-is left unresolved (``None`` flags, ``unknown`` security) so the core reports a review row
-rather than a false positive.  An analysis orchestrator that runs the research project's
-backward-slice and value-set verbs supplies the same facts with richer resolution.
+is left unresolved (``None`` flags, ``unknown`` security) so the core reports a low-severity
+review row.  A constant ``SECURITY_ATTRIBUTES`` pointer is followed into the view to read
+its ``lpSecurityDescriptor`` field.  Only the functions that reference a tracked callee
+(found through the symbols and their code references) have their High Level IL walked;
+when no tracked symbol exists the whole view is walked.  An analysis orchestrator that
+runs the research project's backward-slice and value-set verbs supplies the same facts
+with richer resolution.
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 import binaryninja as bn
 
-from .core.model import EP_UNKNOWN, SD_NULL, SD_PRESENT, SD_UNKNOWN, normalize_callee
-from .core.objsites import obj_kind
+from .core.model import EP_UNKNOWN, OBJ_PORT, SD_NULL, SD_PRESENT, SD_UNKNOWN, normalize_callee
+from .core.objsites import NATIVE_KINDS, obj_kind
 from .core.regsites import reg_api_kind
 
 __all__ = [
     "LOGGER_NAME",
+    "NATIVE_OA_INDEX",
     "OBJECT_PARAM_LAYOUT",
     "ScanCancelled",
     "build_facts",
@@ -33,6 +38,7 @@ __all__ = [
     "function_name",
     "log",
     "show_report",
+    "site_functions",
     "ui_enabled",
 ]
 
@@ -68,19 +74,43 @@ OBJECT_PARAM_LAYOUT: Dict[str, Tuple[Optional[int], Optional[int], Optional[int]
     # dwDesiredAccess): the name is the 4th parameter (index 3), after the two count
     # arguments, not the 2nd as in CreateEventEx/CreateMutexEx.
     "createsemaphoreex": (3, None, 0),
+    "createsemaphoreexa": (3, None, 0),
     "createsemaphoreexw": (3, None, 0),
     "createwaitabletimer": (2, None, 0),
     "createwaitabletimera": (2, None, 0),
     "createwaitabletimerw": (2, None, 0),
     "createwaitabletimerex": (1, None, 0),
+    "createwaitabletimerexa": (1, None, 0),
     "createwaitabletimerexw": (1, None, 0),
     "createfilemapping": (5, None, 1),
     "createfilemappinga": (5, None, 1),
     "createfilemappingw": (5, None, 1),
+    "createfilemappingnumaa": (5, None, 1),
     "createfilemappingnumaw": (5, None, 1),
+    # CreateFileMappingFromApp(hFile, SecurityAttributes, PageProtection, MaximumSize, Name)
+    "createfilemappingfromapp": (4, None, 1),
+    # CreateFileMapping2(File, SecurityAttributes, DesiredAccess, PageProtection,
+    # AllocationAttributes, MaximumSize, Name, ExtendedParameters, ParameterCount)
+    "createfilemapping2": (6, None, 1),
+    # CreateMailslot(lpName, nMaxMessageSize, lReadTimeout, lpSecurityAttributes)
+    "createmailslot": (0, None, 3),
+    "createmailslota": (0, None, 3),
+    "createmailslotw": (0, None, 3),
     "createjobobject": (1, None, 0),
     "createjobobjecta": (1, None, 0),
     "createjobobjectw": (1, None, 0),
+}
+
+#: Parameter position (0-based) of the ``POBJECT_ATTRIBUTES`` operand of the native creation
+#: calls, for both the ``Nt*`` and the ``Zw*`` spelling.  The port calls take it second
+#: (``NtAlpcCreatePort(PortHandle, ObjectAttributes, PortAttributes)``); every other call
+#: takes it third, after the handle and the access mask (``NtCreateTimer2`` after its
+#: reserved pointer).  Only a NULL constant is read from it: a NULL ObjectAttributes creates
+#: an unnamed, private object.  Any other value leaves the name and descriptor unresolved.
+NATIVE_OA_INDEX: Dict[str, int] = {
+    prefix + stem: (1 if kind == OBJ_PORT else 2)
+    for stem, kind in NATIVE_KINDS
+    for prefix in ("nt", "zw")
 }
 
 _CALL_OPS = ("HLIL_CALL", "HLIL_TAILCALL")
@@ -167,12 +197,47 @@ def _param_at(params: List[Any], index: Optional[int]) -> Any:
     return params[index]
 
 
-def _security_posture(params: List[Any], index: Optional[int]) -> str:
-    """Classify a security-descriptor operand into a core posture.
+def _attributes_posture(bv: Any, sa_addr: int) -> str:
+    """The posture of a constant ``SECURITY_ATTRIBUTES`` pointer, read from the view.
 
-    A NULL constant is :data:`SD_NULL`; a non-NULL constant pointer is :data:`SD_PRESENT`
-    (an explicit descriptor was supplied); anything computed through a variable, and an
-    absent operand position, is :data:`SD_UNKNOWN`.
+    ``lpSecurityDescriptor`` follows the 32-bit ``nLength`` at pointer alignment (offset 8
+    on 64-bit, 4 on 32-bit).  A non-NULL field is an explicit descriptor
+    (:data:`SD_PRESENT`).  A NULL field in read-only data is :data:`SD_NULL` (the token
+    default DACL).  A NULL field in writable data may be filled in at run time, and an
+    unreadable field cannot be judged; both are :data:`SD_UNKNOWN`.  Never raises.
+    """
+    try:
+        size = int(bv.address_size)
+    except Exception:
+        return SD_UNKNOWN
+    if size not in (4, 8):
+        return SD_UNKNOWN
+    field = sa_addr + size
+    try:
+        if not bv.is_offset_readable(field):
+            return SD_UNKNOWN
+        data = bv.read(field, size)
+    except Exception:
+        return SD_UNKNOWN
+    if not isinstance(data, (bytes, bytearray)) or len(data) != size:
+        return SD_UNKNOWN
+    endianness = getattr(getattr(bv, "endianness", None), "name", "")
+    value = int.from_bytes(bytes(data), "big" if endianness == "BigEndian" else "little")
+    if value != 0:
+        return SD_PRESENT
+    try:
+        writable = bool(bv.is_offset_writable(field))
+    except Exception:
+        return SD_UNKNOWN
+    return SD_UNKNOWN if writable else SD_NULL
+
+
+def _security_posture(bv: Any, params: List[Any], index: Optional[int]) -> str:
+    """Classify a ``SECURITY_ATTRIBUTES`` operand into a core posture.
+
+    A NULL constant is :data:`SD_NULL`; a non-NULL constant pointer is read from the view
+    (see :func:`_attributes_posture`); anything computed through a variable, and an absent
+    operand position, is :data:`SD_UNKNOWN`.
     """
     if index is None:
         return SD_UNKNOWN
@@ -182,7 +247,7 @@ def _security_posture(params: List[Any], index: Optional[int]) -> str:
     value = _const_int(param)
     if value is None:
         return SD_UNKNOWN
-    return SD_NULL if value == 0 else SD_PRESENT
+    return SD_NULL if value == 0 else _attributes_posture(bv, value)
 
 
 def _read_string(bv: Any, addr: int) -> str:
@@ -212,17 +277,21 @@ def _name_fact(bv: Any, params: List[Any], index: Optional[int]) -> Tuple[str, O
 
 
 def _object_fact(bv: Any, name: str, kind: str, node: Any, addr: int) -> Dict[str, Any]:
-    layout = OBJECT_PARAM_LAYOUT.get(_normalize(name))
+    normalized = _normalize(name)
+    layout = OBJECT_PARAM_LAYOUT.get(normalized)
     fact: Dict[str, Any] = {"api": name, "addr": addr, "kind": kind}
     if layout is None:
         fact["security"] = SD_UNKNOWN
+        oa_index = NATIVE_OA_INDEX.get(normalized)
+        if oa_index is not None and _const_int(_param_at(_params(node), oa_index)) == 0:
+            fact["anonymous"] = True  # NULL ObjectAttributes: an unnamed, private object
         return fact
     name_index, flags_index, sd_index = layout
     params = _params(node)
     flags = _const_int(_param_at(params, flags_index))
     if flags is not None:
         fact["flags"] = flags
-    fact["security"] = _security_posture(params, sd_index)
+    fact["security"] = _security_posture(bv, params, sd_index)
     object_name, anonymous = _name_fact(bv, params, name_index)
     if object_name:
         fact["name"] = object_name
@@ -301,12 +370,69 @@ def _call_instructions(func: Any, budget: _NodeBudget) -> Iterator[Any]:
             stack.extend(reversed(_sub_expressions(node)))
 
 
+def _is_tracked(name: object) -> bool:
+    return bool(name) and (reg_api_kind(name) is not None or obj_kind(name) is not None)
+
+
+def _referencing_starts(bv: Any) -> Optional[set]:
+    """The start addresses of the functions that reference a tracked callee symbol.
+
+    Every symbol (import, import-address slot or function, thunks included) whose name is a
+    tracked registration or creation callee is looked up, and the functions holding its
+    code references are collected.  A tracked call resolves its callee from the symbol at
+    the call target, so its function always references that symbol.  Returns ``None`` when
+    no tracked symbol exists or the symbols or references cannot be read; the caller then
+    walks every function.
+    """
+    try:
+        symbols = list(bv.get_symbols())
+    except Exception:
+        return None
+    targets = set()
+    for symbol in symbols:
+        names = (getattr(symbol, "short_name", None), getattr(symbol, "name", None))
+        address = getattr(symbol, "address", None)
+        if isinstance(address, int) and any(_is_tracked(str(name)) for name in names if name):
+            targets.add(address)
+    if not targets:
+        return None
+    starts = set()
+    for address in sorted(targets):
+        try:
+            references = list(bv.get_code_refs(address))
+        except Exception:
+            return None  # a partial reference set could miss sites: walk everything
+        for reference in references:
+            start = getattr(getattr(reference, "function", None), "start", None)
+            if isinstance(start, int):
+                starts.add(start)
+    return starts
+
+
+def _scan_functions(bv: Any) -> List[Any]:
+    """The functions whose High Level IL the scan walks, in the view's function order."""
+    functions = _functions(bv)
+    starts = _referencing_starts(bv)
+    if starts is None:
+        return functions
+    selected = []
+    for func in functions:
+        start = getattr(func, "start", None)
+        if not isinstance(start, int) or start in starts:
+            selected.append(func)  # a function whose start cannot be read is kept
+    return selected
+
+
 def build_facts(
     bv: Any,
     progress: Optional[Callable[[str], None]] = None,
     cancelled: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, Any]:
     """Gather the squattability facts of ``bv`` as the core's input dict.
+
+    Only the functions that reference a tracked callee symbol are walked (every function
+    when the view has no tracked symbol), so the High Level IL of unrelated functions is
+    never generated.
 
     Returns ``{"registrations": [...], "objects": [...]}`` with one entry per distinct
     tracked call site (endpoint registration / protocol-sequence calls, and named-object
@@ -319,7 +445,7 @@ def build_facts(
     registrations: Dict[int, Dict[str, Any]] = {}
     objects: Dict[int, Dict[str, Any]] = {}
     budget = _NodeBudget(MAX_NODES)
-    functions = _functions(bv)
+    functions = _scan_functions(bv)
     total = len(functions)
     unscanned = 0
     for index, func in enumerate(functions):
@@ -351,6 +477,25 @@ def build_facts(
             "function(s) were not fully scanned, so sites may be missing"
         ]
     return facts
+
+
+def site_functions(bv: Any, addresses: Iterable[Optional[int]]) -> Dict[int, str]:
+    """The name of the function containing each site address, for the report.
+
+    Addresses no function contains, and any lookup that fails, are left out, so the report
+    shows the bare address for them.
+    """
+    names: Dict[int, str] = {}
+    for addr in addresses:
+        if not isinstance(addr, int) or addr in names:
+            continue
+        try:
+            functions = list(bv.get_functions_containing(addr))
+        except Exception:
+            continue
+        if functions:
+            names[addr] = function_name(functions[0])
+    return names
 
 
 def function_name(func: Any) -> str:

@@ -273,3 +273,36 @@ def test_capped_analysis_wall_clock_is_opt_in():
     assert len(report.rows) == 8192  # the functional bound always runs
     if os.environ.get("ENDPOINT_OBJECT_SQUATTABILITY_PERF"):
         assert elapsed < 10.0, elapsed
+
+
+# --------------------------------------------------------------------------- containing function names
+
+
+def test_function_names_are_shown_in_both_renderings():
+    report = analyze(_FACTS)
+    names = {0x20: "ServerMain", 0x24: "Init|Events"}
+    text = text_report(report, functions=names)
+    assert "(object 0x20 in ServerMain)" in text and "(object 0x24 in Init|Events)" in text
+    markdown = markdown_report(report, functions=names)
+    assert "| 0x20 in ServerMain |" in markdown
+    assert "| 0x24 in Init\\|Events |" in markdown  # a pipe in a name cannot split the row
+    assert "0x10 in" not in text  # an address without a name stays bare
+
+
+def test_function_names_do_not_change_the_default_rendering_or_the_summary():
+    report = analyze(_FACTS)
+    assert text_report(report) == text_report(report, functions={})
+    assert markdown_report(report) == markdown_report(report, functions=None)
+    before = to_summary(report)
+    text_report(report, functions={0x20: "ServerMain"})
+    assert to_summary(report) == before and "ServerMain" not in str(before)
+
+
+def test_bad_or_long_function_names_are_guarded():
+    report = analyze(_FACTS)
+    text = text_report(report, functions={0x20: "a\nb", 0x24: "x" * 1000})
+    assert "0x20 in" not in text
+    assert "0x24 in " + "x" * 253 + "..." in text
+    assert "x" * 254 not in text
+    assert report_mod._site(None, {0: "f"}) == "-"
+    assert report_mod._site(0x10, {0x10: 5}) == "0x10"

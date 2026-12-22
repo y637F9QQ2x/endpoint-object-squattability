@@ -177,3 +177,56 @@ def test_analyze_treats_a_capped_registration_list_as_ambiguous(monkeypatch):
     )
     (row,) = report.rows
     assert row.severity == "low" and "no RpcServerUseProtseqEp" not in row.message
+
+
+# --------------------------------------------------------------------------- real export names
+
+
+@pytest.mark.parametrize(
+    "api, kind",
+    [
+        ("RpcEpRegisterA", "ep_register"),
+        ("RpcEpRegisterW", "ep_register"),
+        ("__imp_RpcEpRegisterW", "ep_register"),
+        ("__imp__RpcEpRegisterW@16", "ep_register"),
+        ("RpcEpRegisterNoReplaceA", "ep_register_no_replace"),
+        ("rpcrt4.dll!RpcEpRegisterNoReplaceW", "ep_register_no_replace"),
+        ("RpcServerUseProtseqIfA", "use_protseq_ep"),
+        ("RpcServerUseProtseqIfW", "use_protseq_ep"),
+        ("RpcServerUseProtseqIfExA", "use_protseq_ep"),
+        ("RpcServerUseProtseqIfExW", "use_protseq_ep"),
+    ],
+)
+def test_reg_api_kind_knows_the_rpcrt4_export_names(api, kind):
+    """rpcrt4.dll exports only the A/W forms of RpcEpRegister(NoReplace); the normalizer keeps
+    the suffix, so both spellings must be tracked or the EPM category can never fire."""
+    assert reg_api_kind(api) == kind
+
+
+def test_epm_row_fires_for_the_unicode_export():
+    rows, fixed, dynamic = _classify(
+        [
+            {"api": "RpcServerUseProtseqW", "addr": 0x8},
+            {"api": "RpcEpRegisterW", "addr": 0x10},
+        ]
+    )
+    assert (fixed, dynamic) == (0, 1)
+    assert len(rows) == 1 and rows[0].category == CATEGORY_EPM and rows[0].severity == "medium"
+    assert rows[0].kind == "ep_register"
+
+
+def test_no_replace_unicode_export_keeps_its_message():
+    rows, _, _ = _classify([{"api": "RpcEpRegisterNoReplaceW", "addr": 0x10, "endpoint_posture": EP_DYNAMIC}])
+    assert len(rows) == 1 and rows[0].severity == "high"
+    assert "RpcEpRegisterNoReplace does not evict" in rows[0].message
+
+
+def test_interface_spec_protseq_is_a_fixed_witness():
+    """RpcServerUseProtseqIf* binds the interface-specification endpoints, which are fixed."""
+    rows, fixed, dynamic = _classify(
+        [
+            {"api": "RpcServerUseProtseqIfW", "addr": 0x8},
+            {"api": "RpcEpRegisterW", "addr": 0x10},
+        ]
+    )
+    assert (fixed, dynamic) == (1, 0) and rows == []

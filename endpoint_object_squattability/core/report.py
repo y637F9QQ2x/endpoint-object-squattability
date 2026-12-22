@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from .errors import ParseError
 from .model import (
     CATEGORIES,
+    MAX_LABEL,
     MAX_MESSAGE,
     MAX_ROWS,
     MAX_WORK,
@@ -242,6 +243,24 @@ def _addr(value: Optional[int]) -> str:
     return f"{value:#x}" if value is not None else "-"
 
 
+def _site(value: Optional[int], functions: Optional[Mapping[int, str]]) -> str:
+    """A row address, followed by its containing function name when the caller supplied one.
+
+    The name is display-only: it is never part of a row or the JSON summary.  A name that
+    is not a single line is ignored, and a long one is shortened to :data:`MAX_LABEL`
+    characters.
+    """
+    text = _addr(value)
+    if value is None or not functions:
+        return text
+    name = functions.get(value)
+    if not isinstance(name, str) or not name or any(ch in name for ch in "\x00\r\n"):
+        return text
+    if len(name) > MAX_LABEL:
+        name = name[: MAX_LABEL - 3] + "..."
+    return f"{text} in {name}"
+
+
 def _cell(text: str) -> str:
     """Escape a value for a Markdown table cell so a pipe cannot split the row."""
     return text.replace("\\", "\\\\").replace("|", "\\|")
@@ -268,25 +287,37 @@ def _no_rows_line(report: Report) -> str:
     return "No squattability rows were found in the analyzed portion."
 
 
-def _row_line(row: SquatRow) -> str:
-    return f"[{row.severity}] {row.category} ({row.surface} {_addr(row.addr)}): {row.message}"
+def _row_line(row: SquatRow, functions: Optional[Mapping[int, str]] = None) -> str:
+    return f"[{row.severity}] {row.category} ({row.surface} {_site(row.addr, functions)}): {row.message}"
 
 
-def text_report(report: Report, title: str = DEFAULT_TITLE) -> str:
-    """A plain-text report (also used as the plaintext body of the Markdown report)."""
+def text_report(
+    report: Report, title: str = DEFAULT_TITLE, functions: Optional[Mapping[int, str]] = None
+) -> str:
+    """A plain-text report (also used as the plaintext body of the Markdown report).
+
+    ``functions`` optionally maps a site address to the name of the function containing
+    it; each row then shows that name after its address.
+    """
     lines = [title, "=" * len(title), "", _counts_line(report), ""]
     if report.clean:
         lines.append(_no_rows_line(report))
     else:
         for row in report.rows:
-            lines.append(_row_line(row))
+            lines.append(_row_line(row, functions))
     for note in report.truncated:
         lines.append(f"Note: {note}.")
     return "\n".join(lines).rstrip() + "\n"
 
 
-def markdown_report(report: Report, title: str = DEFAULT_TITLE) -> str:
-    """A Markdown report grouping the rows by category, most severe first."""
+def markdown_report(
+    report: Report, title: str = DEFAULT_TITLE, functions: Optional[Mapping[int, str]] = None
+) -> str:
+    """A Markdown report grouping the rows by category, most severe first.
+
+    ``functions`` is the optional address-to-function-name map :func:`text_report` takes;
+    the name is shown in the Address cell.
+    """
     lines = [f"# {title}", "", _counts_line(report), ""]
     if report.clean:
         lines.append(_no_rows_line(report))
@@ -306,7 +337,7 @@ def markdown_report(report: Report, title: str = DEFAULT_TITLE) -> str:
             if row.category != category:
                 continue
             lines.append(
-                f"| {row.severity} | {row.surface} | {_addr(row.addr)} | {_cell(row.api)} | "
+                f"| {row.severity} | {row.surface} | {_cell(_site(row.addr, functions))} | {_cell(row.api)} | "
                 f"{_cell(row.kind)} | {_cell(row.message)} |"
             )
         lines.append("")

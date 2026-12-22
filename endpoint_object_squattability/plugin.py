@@ -149,15 +149,16 @@ def map_squattability(bv: Any, task: Any = None) -> Any:
     title = TITLE
     for note in report.truncated:
         adapter.log("warn", f"{name}: {note}")
+    functions = adapter.site_functions(bv, (row.addr for row in report.rows))
     if not _setting_bool("endpoint_object_squattability.showReport", True):
         summary = (
             f"{name}: {len(report.rows)} squattability row(s) over "
             f"{report.registration_count} registration and {report.object_count} object site(s)"
         )
         adapter.log("info", summary)
-        adapter.log("info", text_report(report, title))
+        adapter.log("info", text_report(report, title, functions))
         return report
-    adapter.show_report(bv, title, markdown_report(report, title), text_report(report, title))
+    adapter.show_report(bv, title, markdown_report(report, title, functions), text_report(report, title, functions))
     return report
 
 

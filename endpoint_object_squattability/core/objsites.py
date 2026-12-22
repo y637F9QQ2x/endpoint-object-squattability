@@ -36,6 +36,7 @@ from .model import (
     OBJ_SEMAPHORE,
     OBJ_TIMER,
     OBJECT_KINDS,
+    SD_PERMISSIVE,
     SD_UNKNOWN,
     SEVERITIES,
     SURFACE_OBJECT,
@@ -48,9 +49,32 @@ from .model import (
 
 __all__ = (
     "API_KINDS",
+    "NATIVE_KINDS",
     "classify_objects",
     "obj_kind",
     "parse_objects",
+)
+
+#: Native creation calls (``Nt*``) mapped to the object kind they produce.  ntdll exports
+#: each one under a ``Zw*`` alias too (the form drivers call), added below.
+NATIVE_KINDS: Tuple[Tuple[str, str], ...] = (
+    ("alpccreateport", OBJ_PORT),
+    ("createport", OBJ_PORT),
+    ("createwaitableport", OBJ_PORT),
+    ("createnamedpipefile", OBJ_PIPE),
+    ("createmailslotfile", OBJ_OTHER),
+    ("createevent", OBJ_EVENT),
+    ("createkeyedevent", OBJ_OTHER),
+    ("createmutant", OBJ_MUTEX),
+    ("createsection", OBJ_SECTION),
+    ("createsectionex", OBJ_SECTION),
+    ("createsemaphore", OBJ_SEMAPHORE),
+    ("createtimer", OBJ_TIMER),
+    ("createtimer2", OBJ_TIMER),
+    ("createjobobject", OBJ_JOB),
+    ("createsymboliclinkobject", OBJ_OTHER),
+    ("createdirectoryobject", OBJ_OTHER),
+    ("createdirectoryobjectex", OBJ_OTHER),
 )
 
 #: Creation callees mapped to the object kind they produce (names normalized lowercased).
@@ -58,46 +82,45 @@ API_KINDS: Mapping[str, str] = MappingProxyType({
     "createnamedpipe": OBJ_PIPE,
     "createnamedpipea": OBJ_PIPE,
     "createnamedpipew": OBJ_PIPE,
-    "ntalpccreateport": OBJ_PORT,
     "alpccreateport": OBJ_PORT,
-    "ntcreateport": OBJ_PORT,
-    "ntcreatewaitableport": OBJ_PORT,
+    "createmailslot": OBJ_OTHER,
+    "createmailslota": OBJ_OTHER,
+    "createmailslotw": OBJ_OTHER,
     "createevent": OBJ_EVENT,
     "createeventa": OBJ_EVENT,
     "createeventw": OBJ_EVENT,
     "createeventex": OBJ_EVENT,
     "createeventexa": OBJ_EVENT,
     "createeventexw": OBJ_EVENT,
-    "ntcreateevent": OBJ_EVENT,
     "createmutex": OBJ_MUTEX,
     "createmutexa": OBJ_MUTEX,
     "createmutexw": OBJ_MUTEX,
     "createmutexex": OBJ_MUTEX,
     "createmutexexa": OBJ_MUTEX,
     "createmutexexw": OBJ_MUTEX,
-    "ntcreatemutant": OBJ_MUTEX,
     "createfilemapping": OBJ_SECTION,
     "createfilemappinga": OBJ_SECTION,
     "createfilemappingw": OBJ_SECTION,
+    "createfilemappingnumaa": OBJ_SECTION,
     "createfilemappingnumaw": OBJ_SECTION,
-    "ntcreatesection": OBJ_SECTION,
-    "ntcreatesectionex": OBJ_SECTION,
+    "createfilemappingfromapp": OBJ_SECTION,
+    "createfilemapping2": OBJ_SECTION,
     "createsemaphore": OBJ_SEMAPHORE,
     "createsemaphorea": OBJ_SEMAPHORE,
     "createsemaphorew": OBJ_SEMAPHORE,
     "createsemaphoreex": OBJ_SEMAPHORE,
+    "createsemaphoreexa": OBJ_SEMAPHORE,
     "createsemaphoreexw": OBJ_SEMAPHORE,
-    "ntcreatesemaphore": OBJ_SEMAPHORE,
     "createwaitabletimer": OBJ_TIMER,
     "createwaitabletimera": OBJ_TIMER,
     "createwaitabletimerw": OBJ_TIMER,
     "createwaitabletimerex": OBJ_TIMER,
+    "createwaitabletimerexa": OBJ_TIMER,
     "createwaitabletimerexw": OBJ_TIMER,
-    "ntcreatetimer": OBJ_TIMER,
     "createjobobject": OBJ_JOB,
     "createjobobjecta": OBJ_JOB,
     "createjobobjectw": OBJ_JOB,
-    "ntcreatejobobject": OBJ_JOB,
+    **{prefix + stem: kind for stem, kind in NATIVE_KINDS for prefix in ("nt", "zw")},
 })
 
 _OBJ_FIELDS = frozenset({"api", "addr", "kind", "flags", "security", "name", "anonymous"})
@@ -198,12 +221,47 @@ def _name_phrase(site: ObjSite) -> str:
     return "a name"
 
 
-def _pipe_rows(site: ObjSite) -> List[SquatRow]:
+def _pipe_key(name: str) -> str:
+    """A resolved pipe name in the form pipe names compare in (case-insensitive, either slash)."""
+    return name.replace("/", "\\").lower()
+
+
+def _guarded_pipes(sites: Tuple[ObjSite, ...]) -> Dict[str, int]:
+    """The resolved pipe names some site creates with FILE_FLAG_FIRST_PIPE_INSTANCE.
+
+    Maps each such name to the lowest guarded site address.  Only resolved names take part:
+    an unresolved name can never be matched to another site.  The pass is linear in the
+    already capped site list and does no classification, so it spends no work budget.
+    """
+    guarded: Dict[str, int] = {}
+    for site in sites:
+        if site.kind != OBJ_PIPE or not site.name or site.anonymous is True:
+            continue
+        if has_first_pipe_instance(site.flags) is not True:
+            continue
+        key = _pipe_key(site.name)
+        if key not in guarded or site.addr < guarded[key]:
+            guarded[key] = site.addr
+    return guarded
+
+
+def _pipe_rows(site: ObjSite, guarded: Optional[Mapping[str, int]] = None) -> List[SquatRow]:
     first = has_first_pipe_instance(site.flags)
     if first is True:
         return []
     where = f"{site.api} at {site.addr:#x}"
-    if first is False:
+    guard_addr = guarded.get(_pipe_key(site.name)) if (guarded and site.name) else None
+    if first is False and guard_addr is not None:
+        # The multi-instance server pattern: the first instance is created with the flag,
+        # later instances (the accept loop) without it, once the name is already owned.
+        message = (
+            f"the named pipe created by {where} ({_name_phrase(site)}) sets no "
+            "FILE_FLAG_FIRST_PIPE_INSTANCE, but another site creates the same pipe name with it "
+            f"(first instance guarded at {guard_addr:#x}), so this is likely a later instance; "
+            "review that the guarded site always runs first"
+        )
+        severity = "low"
+    elif first is False:
         message = (
             f"the named pipe created by {where} ({_name_phrase(site)}) sets no "
             "FILE_FLAG_FIRST_PIPE_INSTANCE, so a process that pre-creates this pipe keeps the first "
@@ -227,6 +285,30 @@ def _pipe_rows(site: ObjSite) -> List[SquatRow]:
             kind=site.kind,
         )
     ]
+
+
+def _pipe_dacl_row(site: ObjSite) -> SquatRow:
+    """The row for a pipe whose explicit NULL DACL lets anyone add a pipe instance.
+
+    A permissive DACL grants FILE_CREATE_PIPE_INSTANCE to every principal, so a
+    lower-privileged process can create its own instance of the pipe and receive client
+    connections even when FILE_FLAG_FIRST_PIPE_INSTANCE guards the first instance.
+    """
+    where = f"{site.api} at {site.addr:#x}"
+    return SquatRow(
+        category=CATEGORY_OBJECT,
+        severity="high",
+        surface=SURFACE_OBJECT,
+        message=(
+            f"the named pipe created by {where} ({_name_phrase(site)}) is given an explicit NULL DACL, "
+            "which grants FILE_CREATE_PIPE_INSTANCE to every principal, so a lower-privileged process can "
+            "add its own instance of the pipe and receive client connections even when "
+            "FILE_FLAG_FIRST_PIPE_INSTANCE is set"
+        ),
+        addr=site.addr,
+        api=site.api,
+        kind=site.kind,
+    )
 
 
 def _object_rows(site: ObjSite) -> List[SquatRow]:
@@ -275,17 +357,22 @@ def classify_objects(sites: Tuple[ObjSite, ...], budget: WorkBudget) -> List[Squ
     """The ``pipe-without-FIRST_PIPE_INSTANCE`` and ``port/object-without-SD`` rows.
 
     A definitely-unnamed object (``anonymous`` true) is private and never reported.  Pipes
-    are classified by their FIRST_PIPE_INSTANCE flag; every other named object by its
-    security-descriptor posture and namespace.
+    are classified by their FIRST_PIPE_INSTANCE flag (an unguarded site whose resolved name
+    another site creates with the flag is a later instance and only a low review row), plus
+    a ``port/object-without-SD`` row when the pipe's DACL is permissive; every other named
+    object by its security-descriptor posture and namespace.
     """
     rows: List[SquatRow] = []
+    guarded = _guarded_pipes(sites)
     for site in sites:
         if not budget.spend():
             break
         if site.anonymous is True:
             continue
         if site.kind == OBJ_PIPE:
-            rows.extend(_pipe_rows(site))
+            rows.extend(_pipe_rows(site, guarded))
+            if site.security == SD_PERMISSIVE:
+                rows.append(_pipe_dacl_row(site))
         else:
             rows.extend(_object_rows(site))
     return rows

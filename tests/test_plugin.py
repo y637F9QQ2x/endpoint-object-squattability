@@ -182,3 +182,23 @@ def test_node_budget_truncation_is_logged_as_warning(monkeypatch):
     report = plugin.map_squattability(view)
     assert report.complete is False
     assert bn.logs("warn", "not fully scanned")
+
+
+def test_report_names_the_containing_function():
+    plugin.register()
+    bn.UI_ENABLED = True
+    view, _ = _view_with_issues()
+    report = plugin.map_squattability(view)
+    markdown, plaintext = view.reports[0][1], view.reports[0][2]
+    assert "0x20 in ServerMain" in markdown and "0x20 in ServerMain" in plaintext
+    from endpoint_object_squattability.core.report import to_summary
+
+    assert "ServerMain" not in str(to_summary(report))  # display only, never in the rows
+
+
+def test_report_off_log_names_the_containing_function():
+    plugin.register()
+    bn.Settings.values["endpoint_object_squattability.showReport"] = False
+    view, _ = _view_with_issues()
+    plugin.map_squattability(view)
+    assert any("0x20 in ServerMain" in text for text in bn.logs("info"))

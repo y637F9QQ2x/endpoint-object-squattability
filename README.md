@@ -15,10 +15,16 @@ Each tracked site is classified into one of three categories:
   pre-registered squatter is kept.
 - `pipe-without-FIRST_PIPE_INSTANCE`: a named pipe is created without
   `FILE_FLAG_FIRST_PIPE_INSTANCE`, so a process that pre-creates the pipe keeps the first
-  instance and its DACL and the server joins the squatter's pipe (CWE-421).
+  instance and its DACL and the server joins the squatter's pipe (CWE-421). When another
+  site creates the same resolved pipe name with the flag, the unflagged site is a later
+  instance of a guarded pipe and is reported as a low-severity review row naming the guarded
+  site.
 - `port/object-without-SD`: an ALPC port or named event, section, mutex, semaphore or timer
   is created with a NULL or permissive security descriptor in a shared namespace, so a
-  lower-privileged process can open or pre-create the name (CWE-668).
+  lower-privileged process can open or pre-create the name (CWE-668). A named pipe given an
+  explicit NULL DACL is reported here too: that DACL grants `FILE_CREATE_PIPE_INSTANCE` to
+  everyone, so another process can add its own instance even when
+  `FILE_FLAG_FIRST_PIPE_INSTANCE` is set.
 
 The analysis core is pure Python. It consumes facts the caller gathers from Binary Ninja
 (the endpoint-registration and protocol-sequence call sites, and the named-object creation
@@ -36,8 +42,11 @@ into your user plugins folder (`Plugins > Open Plugin Folder...`).
 
 In any view, run `Plugins > Endpoint Object Squattability > Map Squattability`. The command
 gathers the binary's endpoint-registration and named-object creation facts from the High
-Level IL of every function and shows the squattability map as a Markdown report grouped by
-category, most severe first. The report is also written to the log.
+Level IL of the functions that reference a tracked callee (found through the callee symbols
+and their code references; every function is walked when the binary has no such symbol)
+and shows the squattability map as a Markdown report grouped by category, most severe
+first. Each row names the function that contains the site. The report is also written to
+the log.
 
 A binary with no squattable site reports no rows. When the input is larger than the
 analysis caps, the report notes `at least N` rather than dropping data silently.
@@ -54,16 +63,36 @@ Settings live in the `Endpoint Object Squattability` group.
 
 - Call sites are matched by callee name against a built-in set of registration and
   named-object creation functions, resolved from the symbol at a direct call's target.
-  Indirect calls and calls to functions outside the set are not classified.
+  Indirect calls and calls to functions outside the set are not classified. The set holds,
+  with their `A` and `W` spellings where those exist: `RpcEpRegister`,
+  `RpcEpRegisterNoReplace`, `RpcServerUseProtseq`, `RpcServerUseProtseqEp`,
+  `RpcServerUseProtseqIf` (each also as `Ex`) and `RpcServerUseAllProtseqs` (also as `Ex`,
+  `If` and `IfEx`); `CreateNamedPipe`, `CreateMailslot`, `CreateEvent`, `CreateMutex`,
+  `CreateSemaphore`, `CreateWaitableTimer` (the last four also as `Ex`), `CreateFileMapping`,
+  `CreateFileMappingNuma`, `CreateFileMappingFromApp`, `CreateFileMapping2` and
+  `CreateJobObject`; and both the `Nt` and the `Zw` spelling of
+  `AlpcCreatePort`, `CreatePort`, `CreateWaitablePort`, `CreateNamedPipeFile`,
+  `CreateMailslotFile`, `CreateEvent`, `CreateKeyedEvent`, `CreateMutant`, `CreateSection`
+  (and `Ex`), `CreateSemaphore`, `CreateTimer`, `CreateTimer2`, `CreateJobObject`,
+  `CreateSymbolicLinkObject` and `CreateDirectoryObject` (and `Ex`). Mailslots, keyed
+  events, symbolic links and object directories are reported under the `other` kind, and
+  only when their security descriptor is resolved as squattable.
 - When this plugin gathers facts from the UI, an endpoint operand is read only from the
   protocol-sequence posture of the binary: `RpcEpRegister` itself carries no literal
   endpoint, so a dynamic endpoint is inferred when the binary binds only dynamic protocol
   sequences, and reported at medium severity. A caller that supplies a resolved endpoint
   operand (for example from a value-set analysis) can mark it dynamic outright.
 - The security-descriptor posture from the UI is a conservative read of the operand: a NULL
-  constant is reported, a non-NULL constant pointer is treated as an explicit descriptor,
-  and a descriptor computed through a variable is left unresolved (a review row). The
-  permissive (explicit NULL DACL) posture is detected only when the caller supplies it.
+  constant is reported; a non-NULL constant `SECURITY_ATTRIBUTES` pointer is read from the
+  binary, and its `lpSecurityDescriptor` field decides (non-NULL is an explicit descriptor,
+  NULL in read-only data is a NULL descriptor, NULL in writable data or an unreadable field
+  is left unresolved); a descriptor computed through a variable, including a stack
+  `SECURITY_ATTRIBUTES`, is left unresolved (a review row). The permissive (explicit NULL
+  DACL) posture is detected only when the caller supplies it.
+- The native (`Nt`/`Zw`) creation calls carry their name and descriptor in an
+  `OBJECT_ATTRIBUTES` structure. Only a NULL constant `ObjectAttributes` is read (an
+  unnamed object, not reported); any other value leaves the name and descriptor unresolved
+  (a review row).
 - The namespace of a named object is read from a resolved name prefix; named pipes and ALPC
   ports are treated as machine-global regardless of any prefix. An unresolved name is
   reported conservatively rather than dropped.
@@ -71,8 +100,8 @@ Settings live in the `Endpoint Object Squattability` group.
 ## Prior art
 
 Several projects and bodies of research examine the Windows RPC endpoint and named-object
-attack surface; this plugin adds a static, cross-surface first-writer squattability map over
-a compiled binary that they do not produce. No code from these projects is used; the
+attack surface; this plugin produces a static, cross-surface first-writer squattability map
+over a compiled binary. No code from these projects is used; the
 implementation follows the public Microsoft Learn API documentation (`RpcEpRegister`,
 `RpcServerUseProtseqEp`, `CreateNamedPipe`, `FILE_FLAG_FIRST_PIPE_INSTANCE`,
 `NtAlpcCreatePort`, named-object creation and `SECURITY_ATTRIBUTES`) and the public CWE

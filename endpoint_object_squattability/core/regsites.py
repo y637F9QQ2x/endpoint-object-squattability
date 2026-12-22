@@ -42,8 +42,21 @@ __all__ = (
     "reg_api_kind",
 )
 
-REG_EP_NAMES = frozenset({"rpcepregister", "i_rpcepregister"})
-REG_EP_NOREPLACE_NAMES = frozenset({"rpcepregisternoreplace", "i_rpcepregisternoreplace"})
+#: rpcrt4.dll exports the endpoint-mapper registrations only in their ANSI and Unicode
+#: forms (``RpcEpRegisterA``/``RpcEpRegisterW`` and the ``NoReplace`` pair), and the callee
+#: normalizer keeps that suffix, so every spelling is listed.
+REG_EP_NAMES = frozenset({"rpcepregister", "rpcepregistera", "rpcepregisterw", "i_rpcepregister"})
+REG_EP_NOREPLACE_NAMES = frozenset(
+    {
+        "rpcepregisternoreplace",
+        "rpcepregisternoreplacea",
+        "rpcepregisternoreplacew",
+        "i_rpcepregisternoreplace",
+    }
+)
+#: Fixed-endpoint protocol-sequence calls: the ``Ep`` forms take an explicit endpoint, and
+#: the ``If`` forms use the endpoints in the interface specification (the IDL ``endpoint``
+#: attribute), which are fixed as well.
 REG_USE_PROTSEQ_EP_NAMES = frozenset(
     {
         "rpcserveruseprotseqep",
@@ -52,6 +65,12 @@ REG_USE_PROTSEQ_EP_NAMES = frozenset(
         "rpcserveruseprotseqepex",
         "rpcserveruseprotseqepexa",
         "rpcserveruseprotseqepexw",
+        "rpcserveruseprotseqif",
+        "rpcserveruseprotseqifa",
+        "rpcserveruseprotseqifw",
+        "rpcserveruseprotseqifex",
+        "rpcserveruseprotseqifexa",
+        "rpcserveruseprotseqifexw",
     }
 )
 REG_USE_PROTSEQ_NAMES = frozenset(

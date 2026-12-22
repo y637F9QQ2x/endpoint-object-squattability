@@ -218,3 +218,39 @@ def test_non_str_object_api_is_rejected_before_normalization():
         pass
     else:  # pragma: no cover
         raise AssertionError("accepted a non-str api with an explicit kind")
+
+
+_PIPE_NAMES = ("\\\\.\\pipe\\a", "\\\\.\\PIPE\\A", "//./pipe/a", "\\\\.\\pipe\\b", "")
+
+
+def test_fuzz_pipe_correlation_never_drops_or_invents_rows():
+    """Every unguarded, non-anonymous pipe keeps exactly one pipe row (correlation only lowers
+    its severity), and only a permissive pipe adds a port/object-without-SD row."""
+    from endpoint_object_squattability.core.flags import has_first_pipe_instance
+    from endpoint_object_squattability.core.objsites import classify_objects
+
+    r = random.Random(SEED + 7)
+    for _ in range(ITERATIONS):
+        raw = []
+        for _ in range(r.randrange(0, 7)):
+            site = {"api": r.choice(("CreateNamedPipeW", "NtCreateNamedPipeFile")), "addr": r.choice(_ADDRS)}
+            if r.random() < 0.8:
+                site["flags"] = r.choice((0, 0x3, 0x80000, 0x80003))
+            if r.random() < 0.6:
+                site["security"] = r.choice(model.SD_POSTURES)
+            name = r.choice(_PIPE_NAMES)
+            if name:
+                site["name"] = name
+            if r.random() < 0.2:
+                site["anonymous"] = r.choice((True, False))
+            raw.append(site)
+        sites, _ = parse_objects(raw)
+        rows = classify_objects(sites, model.WorkBudget())
+        live = [site for site in sites if site.anonymous is not True]
+        pipe_rows = [row for row in rows if row.category == model.CATEGORY_PIPE]
+        object_rows = [row for row in rows if row.category == model.CATEGORY_OBJECT]
+        assert len(pipe_rows) == sum(1 for site in live if has_first_pipe_instance(site.flags) is not True)
+        assert len(object_rows) == sum(1 for site in live if site.security == model.SD_PERMISSIVE)
+        for row in pipe_rows:
+            if "first instance guarded at" in row.message:
+                assert row.severity == "low"
