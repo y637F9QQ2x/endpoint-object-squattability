@@ -58,8 +58,8 @@ Settings live in the `Endpoint Object Squattability` group.
 - When this plugin gathers facts from the UI, an endpoint operand is read only from the
   protocol-sequence posture of the binary: `RpcEpRegister` itself carries no literal
   endpoint, so a dynamic endpoint is inferred when the binary binds only dynamic protocol
-  sequences, and reported at medium severity. An orchestrator that runs the research
-  project's value-set verbs can resolve the endpoint directly and mark it dynamic outright.
+  sequences, and reported at medium severity. A caller that supplies a resolved endpoint
+  operand (for example from a value-set analysis) can mark it dynamic outright.
 - The security-descriptor posture from the UI is a conservative read of the operand: a NULL
   constant is reported, a non-NULL constant pointer is treated as an explicit descriptor,
   and a descriptor computed through a variable is left unresolved (a review row). The
@@ -83,9 +83,9 @@ definitions.
   `FILE_FLAG_FIRST_PIPE_INSTANCE` (CWE-421). Those checkers analyze C/C++ source; this plugin
   works on a compiled binary and adds the endpoint-mapper and named-object
   security-descriptor surfaces alongside the pipe-flag signal.
-- "You Snooze You Lose: Winning RPC Endpoints"
+- "You Snooze You Lose: RPC-Racer Winning RPC Endpoints Against Services"
   ([SafeBreach](https://www.safebreach.com/blog/you-snooze-you-lose-winning-rpc-endpoints),
-  Dor Segal) documents the endpoint-mapper first-registrant-wins behavior that the
+  Ron Ben Yizhak) documents the endpoint-mapper first-registrant-wins behavior that the
   `EPM-dynamic-first-writer` row flags statically.
 - James Forshaw (Google Project Zero) documents named-pipe and ALPC squatting and the
   `FILE_FLAG_FIRST_PIPE_INSTANCE` mitigation, and publishes
@@ -93,8 +93,8 @@ definitions.
   (Apache-2.0), whose `Get-AccessibleAlpcPort` enumerates live ALPC ports and tests token
   access. That is a runtime check of a live system; this plugin reads the creation-site
   posture of a binary.
-- [RPC-Racer](https://github.com/gmh5225/RPC-Racer) (gmh5225) is a runtime proof of concept
-  that races the endpoint mapper, and
+- [RPC-Racer](https://github.com/SafeBreach-Labs/RPC-Racer) (SafeBreach Labs, Ron Ben Yizhak;
+  BSD-3-Clause) is a runtime proof of concept that races the endpoint mapper, and
   [ALPChecker](https://github.com/AnastasiKro/ALPChecker) (Anastasiia Kropova and Igor
   Korkin) compares live client and server ALPC port structures to detect spoofing. Both
   inspect or exercise a running system rather than a static binary.

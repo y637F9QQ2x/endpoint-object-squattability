@@ -158,3 +158,63 @@ def test_fuzz_object_parser_only_parse_error():
         except ParseError:
             rejected += 1
     assert rejected > 100
+
+
+#: Non-str dictionary keys (A-A1): rendering them must never raise TypeError.
+_ODD_KEYS = (5, -1, (1, 2), None, 2.5, frozenset({1}), b"k", True)
+
+
+def test_fuzz_non_str_keys_raise_only_parse_error():
+    """Int, tuple, None and mixed keys at the top level and in a site raise only ParseError (A-A1)."""
+    r = random.Random(SEED + 4)
+    rejected = 0
+    for _ in range(ITERATIONS):
+        extra = {r.choice(_ODD_KEYS): 0 for _ in range(r.randrange(1, 4))}
+        if r.random() < 0.5:
+            extra["bogus"] = 1  # mixed str and non-str unknown keys: sorted() alone would raise
+        where = r.randrange(3)
+        if where == 0:
+            raw = dict(_random_facts(r))
+            raw.update(extra)
+        elif where == 1:
+            site = _random_reg(r)
+            site.update(extra)
+            raw = {"registrations": [site]}
+        else:
+            site = _random_obj(r)
+            site.update(extra)
+            raw = {"objects": [site]}
+        try:
+            analyze(raw)
+        except ParseError as exc:
+            assert "unknown field(s)" in str(exc)
+            rejected += 1
+    assert rejected == ITERATIONS
+
+
+def _nested(depth: int) -> list:
+    value: list = []
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+def test_non_str_object_api_is_rejected_before_normalization():
+    """A non-str api never reaches str(): no bare ValueError, RecursionError or huge repr (A-A2)."""
+    huge_int = 10 ** 5000  # str() of this raises ValueError past the int-to-str limit
+    deep = _nested(100_000)  # repr of this raises RecursionError
+    wide = [0] * 2_000_000  # repr of this is a multi-megabyte string
+    for api in (huge_int, deep, wide, 5, None, b"CreateEventW", ("CreateEventW",)):
+        try:
+            parse_objects([{"api": api, "addr": 0}])
+        except ParseError as exc:
+            assert "api must be a str" in str(exc)
+        else:  # pragma: no cover - the parser must reject it
+            raise AssertionError(f"accepted api of type {type(api).__name__}")
+    # also with an explicit kind, which skips the obj_kind lookup
+    try:
+        parse_objects([{"api": huge_int, "addr": 0, "kind": "event"}])
+    except ParseError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("accepted a non-str api with an explicit kind")

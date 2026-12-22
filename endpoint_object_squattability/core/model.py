@@ -191,13 +191,17 @@ class WorkBudget:
         self.exhausted = self.remaining <= 0
 
     def spend(self, amount: int = 1) -> bool:
-        """Debit ``amount`` units; return whether work may continue (``False`` once spent)."""
+        """Debit ``amount`` units; return whether that work may run.
+
+        A budget of ``N`` permits exactly ``N`` unit operations: the debit that would take
+        the budget below zero is refused (``False``) and marks the budget exhausted.
+        """
         if self.exhausted:
             return False
-        self.remaining -= amount
-        if self.remaining <= 0:
+        if self.remaining < amount:
             self.exhausted = True
             return False
+        self.remaining -= amount
         return True
 
 
@@ -218,18 +222,25 @@ def normalize_callee(name: object) -> str:
     """A callee label reduced to its bare identifier, lowercased.
 
     ``combase.dll!RpcEpRegister``, ``Ns::RpcEpRegister`` and ``__imp_RpcEpRegister`` all
-    reduce to ``rpcepregister``.  The work is linear in the length of ``name``: the leading
-    ``imp_``/``hint_`` thunk prefixes are skipped with a moving offset rather than by
-    repeatedly copying the tail, so a pathological ``imp_imp_...`` label cannot drive
-    super-linear work.
+    reduce to ``rpcepregister``.  An x86 stdcall or fastcall decoration is removed first, so
+    ``_CreateNamedPipeW@32``, ``@Name@8`` and ``__imp__RpcEpRegisterW@16`` keep their
+    identifier instead of reducing to the argument byte count.  The work is linear in the
+    length of ``name``: the leading ``imp_``/``hint_`` thunk prefixes (and the underscores
+    that follow them) are skipped with a moving offset rather than by repeatedly copying the
+    tail, so a pathological ``imp_imp_...`` label cannot drive super-linear work.
     """
-    text = str(name or "")
+    text = str(name or "").strip()
+    head, sep, tail = text.rpartition("@")
+    if sep and head and tail.isascii() and tail.isdigit():
+        text = head  # a trailing stdcall/fastcall "@<bytes>" suffix
     for sep in ("::", "@", "!"):
         text = text.rpartition(sep)[2]
     text = text.strip().lstrip("_")
     index = 0
     while text.startswith("imp_", index) or text.startswith("hint_", index):
         index = text.index("_", index) + 1
+        while index < len(text) and text[index] == "_":
+            index += 1
     return text[index:].lower()
 
 
@@ -394,7 +405,15 @@ class SquatRow:
 
 @dataclass(frozen=True)
 class Report:
-    """The squattability rows for a binary plus the inventory counts and truncation notes."""
+    """The squattability rows for a binary plus the inventory counts and truncation notes.
+
+    ``clean`` is true when no row was produced.  :attr:`complete` is true only when nothing
+    was truncated; when it is false every row count is a lower bound.  The
+    ``*_lower_bound`` flags mark the inventory counts that are lower bounds because a cap,
+    the work budget or the fact gatherer cut the input short: ``registrations_lower_bound``
+    for :attr:`registration_count`, ``objects_lower_bound`` for :attr:`object_count` and
+    ``endpoints_lower_bound`` for the fixed and dynamic protocol-sequence counts.
+    """
 
     rows: Tuple[SquatRow, ...] = ()
     registration_count: int = 0
@@ -403,8 +422,19 @@ class Report:
     dynamic_endpoint_count: int = 0
     truncated: Tuple[str, ...] = ()
     clean: bool = False
+    registrations_lower_bound: bool = False
+    objects_lower_bound: bool = False
+    endpoints_lower_bound: bool = False
+
+    @property
+    def complete(self) -> bool:
+        """True when nothing was truncated, so the rows and counts are exact."""
+        return not self.truncated
 
     def __post_init__(self) -> None:
+        for name in ("registrations_lower_bound", "objects_lower_bound", "endpoints_lower_bound"):
+            if not is_bool(getattr(self, name)):
+                raise TypeError(f"{name} must be a bool")
         if not isinstance(self.rows, tuple) or not all(isinstance(r, SquatRow) for r in self.rows):
             raise TypeError("rows must be a tuple of SquatRow")
         for name in ("registration_count", "object_count", "fixed_endpoint_count", "dynamic_endpoint_count"):

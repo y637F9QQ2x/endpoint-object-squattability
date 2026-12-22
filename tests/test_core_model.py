@@ -82,6 +82,8 @@ def test_render_name_caps_long_values_under_the_message_limit():
 def test_work_budget():
     budget = WorkBudget(2)
     assert budget.spend() is True
+    assert budget.spend() is True  # a budget of N permits exactly N operations (A-A7)
+    assert budget.exhausted is False and budget.remaining == 0
     assert budget.spend() is False
     assert budget.exhausted is True
     assert budget.spend() is False  # stays exhausted
@@ -173,3 +175,50 @@ def test_constants_are_disjoint_and_ordered():
     assert set(model.CATEGORIES) == {CATEGORY_EPM, CATEGORY_PIPE, CATEGORY_OBJECT}
     assert model.SEVERITIES == ("high", "medium", "low")
     assert set(model.SURFACES) == {SURFACE_ENDPOINT, SURFACE_OBJECT}
+
+
+@pytest.mark.parametrize(
+    "label, expected",
+    [
+        ("_CreateNamedPipeW@32", "createnamedpipew"),
+        ("__imp__RpcEpRegisterW@16", "rpcepregisterw"),
+        ("__imp__RpcServerUseProtseqEpW@16", "rpcserveruseprotseqepw"),
+        ("@CreateEventW@16", "createeventw"),
+        ("rpcrt4.dll!_RpcServerUseProtseqW@12", "rpcserveruseprotseqw"),
+        ("__imp_CreateMutexW", "createmutexw"),
+        ("Ns::CreateNamedPipeW", "createnamedpipew"),
+    ],
+)
+def test_normalize_callee_strips_stdcall_and_fastcall_decoration(label, expected):
+    """An x86 '@<bytes>' suffix is removed, not kept as the identifier (A-A3)."""
+    assert model.normalize_callee(label) == expected
+
+
+def test_decorated_x86_names_are_classified():
+    from endpoint_object_squattability.core.objsites import obj_kind
+    from endpoint_object_squattability.core.regsites import reg_api_kind
+
+    assert obj_kind("_CreateNamedPipeW@32") == OBJ_PIPE
+    assert reg_api_kind("__imp__RpcServerUseProtseqEpW@16") == "use_protseq_ep"
+    assert reg_api_kind("_RpcEpRegisterNoReplace@16") == "ep_register_no_replace"
+    assert model.normalize_callee("@8") == "8"  # no identifier before the suffix: left as is
+
+
+def test_work_budget_permits_exactly_n_operations():
+    """WorkBudget(N) runs N unit operations, not N - 1 (A-A7)."""
+    for limit in (1, 2, 7):
+        budget = WorkBudget(limit)
+        assert [budget.spend() for _ in range(limit + 2)] == [True] * limit + [False, False]
+        assert budget.exhausted is True
+    budget = WorkBudget(5)
+    assert budget.spend(5) is True and budget.exhausted is False
+    assert budget.spend(1) is False and budget.exhausted is True
+
+
+def test_report_lower_bound_flags_are_validated():
+    with pytest.raises(TypeError):
+        Report(registrations_lower_bound="yes")
+    with pytest.raises(TypeError):
+        Report(endpoints_lower_bound=1)
+    assert Report().complete is True
+    assert Report(truncated=("x",)).complete is False

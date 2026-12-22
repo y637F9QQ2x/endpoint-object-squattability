@@ -135,3 +135,45 @@ def test_long_control_char_endpoint_classifies_without_overflowing_the_message(e
     )
     assert len(rows) == 1
     assert 0 < len(rows[0].message) <= MAX_MESSAGE
+
+
+def test_truncated_inventory_does_not_infer_a_dynamic_endpoint():
+    """A partial protseq inventory leaves the posture unknown, never a false 'dynamic' row (A-A5)."""
+    sites, _ = parse_registrations(
+        [{"api": "RpcServerUseProtseqW", "addr": 0x8}, {"api": "RpcEpRegister", "addr": 0x10}]
+    )
+    complete_rows, _, _ = classify_registrations(sites, WorkBudget())
+    assert complete_rows[0].severity == "medium" and "no RpcServerUseProtseqEp" in complete_rows[0].message
+    rows, fixed, dynamic = classify_registrations(sites, WorkBudget(), inventory_complete=False)
+    assert (fixed, dynamic) == (0, 1)
+    assert len(rows) == 1 and rows[0].severity == "low"
+    assert "no RpcServerUseProtseqEp" not in rows[0].message and "ambiguous" in rows[0].message
+
+
+def test_truncated_inventory_does_not_infer_a_fixed_endpoint():
+    """Only fixed witnesses in the kept prefix: a dynamic one may lie past the cap (A-A5)."""
+    sites, _ = parse_registrations(
+        [{"api": "RpcServerUseProtseqEpW", "addr": 0x8}, {"api": "RpcEpRegister", "addr": 0x10}]
+    )
+    assert classify_registrations(sites, WorkBudget())[0] == []
+    rows, _, _ = classify_registrations(sites, WorkBudget(), inventory_complete=False)
+    assert len(rows) == 1 and rows[0].severity == "low"
+
+
+def test_analyze_treats_a_capped_registration_list_as_ambiguous(monkeypatch):
+    """The fixed-endpoint witness past MAX_SITES must not turn the kept prefix into 'dynamic' (A-A5)."""
+    from endpoint_object_squattability.core import regsites as regsites_mod
+    from endpoint_object_squattability.core.report import analyze
+
+    monkeypatch.setattr(regsites_mod, "MAX_SITES", 2)
+    report = analyze(
+        {
+            "registrations": [
+                {"api": "RpcServerUseProtseqW", "addr": 0x8},
+                {"api": "RpcEpRegister", "addr": 0x10},
+                {"api": "RpcServerUseProtseqEpW", "addr": 0x18},  # past the cap
+            ]
+        }
+    )
+    (row,) = report.rows
+    assert row.severity == "low" and "no RpcServerUseProtseqEp" not in row.message

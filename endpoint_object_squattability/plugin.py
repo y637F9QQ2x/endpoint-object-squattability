@@ -19,7 +19,16 @@ from . import bn_adapter as adapter
 from .core.errors import ParseError
 from .core.report import analyze, markdown_report, text_report
 
-__all__ = ["COMMANDS", "MENU", "SETTINGS", "SETTINGS_GROUP", "TITLE", "map_squattability", "register"]
+__all__ = [
+    "COMMANDS",
+    "MENU",
+    "SETTINGS",
+    "SETTINGS_GROUP",
+    "TITLE",
+    "map_squattability",
+    "register",
+    "start_map_squattability",
+]
 
 TITLE = "Endpoint Object Squattability"
 MENU = "Endpoint Object Squattability\\"
@@ -60,10 +69,14 @@ def _message(title: str, text: str, error: bool = False) -> None:
     adapter.log("error" if error else "info", text)
     if _ui():
         icon = bn.MessageBoxIcon.ErrorIcon if error else bn.MessageBoxIcon.InformationIcon
-        try:
-            bn.show_message_box(f"{TITLE}: {title}", text, bn.MessageBoxButtonSet.OKButtonSet, icon)
-        except Exception:
-            adapter.log("error", f"could not show a message box:\n{traceback.format_exc()}")
+
+        def show() -> None:
+            try:
+                bn.show_message_box(f"{TITLE}: {title}", text, bn.MessageBoxButtonSet.OKButtonSet, icon)
+            except Exception:
+                adapter.log("error", f"could not show a message box:\n{traceback.format_exc()}")
+
+        adapter.on_main_thread(show)
 
 
 def _safe(action: Callable[..., Any]) -> Callable[..., Any]:
@@ -87,10 +100,47 @@ def _valid_view(bv: Any) -> bool:
         return False
 
 
-def map_squattability(bv: Any) -> Any:
-    """Command: map the current binary view's endpoint and named-object squattability."""
+class _ScanTask(bn.BackgroundTaskThread):
+    """Runs :func:`map_squattability` off the UI thread, with progress and cancellation."""
+
+    def __init__(self, bv: Any) -> None:
+        super().__init__(f"{TITLE}: mapping squattability", True)
+        self.bv = bv
+        self.report: Any = None
+
+    def _progress(self, text: str) -> None:
+        self.progress = f"{TITLE}: {text}"
+
+    def _cancelled(self) -> bool:
+        return bool(self.cancelled)
+
+    def run(self) -> None:
+        try:
+            self.report = map_squattability(self.bv, self)
+        except adapter.ScanCancelled as exc:
+            adapter.log("warn", f"{adapter.view_name(self.bv)}: scan {exc}")
+        except Exception:
+            adapter.log("error", f"map_squattability failed:\n{traceback.format_exc()}")
+            if _ui():
+                _message("Scan failed", "The command failed; the details are in the log.", error=True)
+
+
+def start_map_squattability(bv: Any) -> None:
+    """Command: map the view's squattability in a cancellable background task."""
+    _ScanTask(bv).start()
+
+
+def map_squattability(bv: Any, task: Any = None) -> Any:
+    """Map the binary view's endpoint and named-object squattability and show the map.
+
+    The command runs this inside a :class:`_ScanTask`; ``task`` then receives progress and
+    is polled for cancellation.  Called without a task (from a script), it runs inline.
+    """
     name = adapter.view_name(bv)
-    facts = adapter.build_facts(bv)
+    if task is None:
+        facts = adapter.build_facts(bv)
+    else:
+        facts = adapter.build_facts(bv, progress=task._progress, cancelled=task._cancelled)
     try:
         report = analyze(facts)
     except ParseError as exc:
@@ -105,6 +155,7 @@ def map_squattability(bv: Any) -> Any:
             f"{report.registration_count} registration and {report.object_count} object site(s)"
         )
         adapter.log("info", summary)
+        adapter.log("info", text_report(report, title))
         return report
     adapter.show_report(bv, title, markdown_report(report, title), text_report(report, title))
     return report
@@ -116,7 +167,7 @@ COMMANDS: tuple = (
         MENU + "Map Squattability",
         "Map first-writer squattability across the RPC endpoint-registration and named-object "
         "creation sites of this binary",
-        map_squattability,
+        start_map_squattability,
         _valid_view,
     ),
 )

@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from .errors import ParseError
 from .model import (
     CATEGORIES,
+    MAX_MESSAGE,
     MAX_ROWS,
     MAX_WORK,
     SEVERITIES,
@@ -44,7 +45,10 @@ _CATEGORY_TITLES: Mapping[str, str] = MappingProxyType(
     }
 )
 
-_TOP_FIELDS = frozenset({"registrations", "objects"})
+_TOP_FIELDS = frozenset({"registrations", "objects", "truncated"})
+
+#: Most truncation notes a fact gatherer may pass in the top-level ``truncated`` list.
+MAX_GATHERER_NOTES = 64
 
 
 class _Collector:
@@ -91,21 +95,42 @@ def _require_mapping(value: object) -> Mapping[str, Any]:
         raise ParseError(f"must be an object, not {type(value).__name__}", "facts")
     unknown = set(value) - _TOP_FIELDS
     if unknown:
-        raise ParseError(f"unknown field(s) {', '.join(sorted(unknown))}", "facts")
+        raise ParseError(f"unknown field(s) {', '.join(sorted(repr(key) for key in unknown))}", "facts")
     return value
+
+
+def _gatherer_notes(raw: object) -> List[str]:
+    """The fact gatherer's own truncation notes (the optional top-level ``truncated`` list)."""
+    where = "facts.truncated"
+    if not isinstance(raw, (list, tuple)):
+        raise ParseError(f"must be a list, not {type(raw).__name__}", where)
+    if len(raw) > MAX_GATHERER_NOTES:
+        raise ParseError(f"must hold at most {MAX_GATHERER_NOTES} notes", where)
+    notes: List[str] = []
+    for index, note in enumerate(raw):
+        if not isinstance(note, str):
+            raise ParseError("must be a str", f"{where}[{index}]")
+        if not note or len(note) > MAX_MESSAGE or any(ch in note for ch in "\x00\r\n"):
+            raise ParseError(f"must be a single line of 1 to {MAX_MESSAGE} characters", f"{where}[{index}]")
+        notes.append(note)
+    return notes
 
 
 def analyze(raw: object, budget: Optional[WorkBudget] = None) -> Report:
     """Parse the supplied facts and return the squattability :class:`~.model.Report`.
 
     ``raw`` is ``{"registrations": [...], "objects": [...]}``; either list may be absent
-    (treated as empty).  Raises :class:`~.errors.ParseError` on malformed input.  Passing a
-    :class:`~.model.WorkBudget` lets a caller (or a test) set a tighter ceiling.
+    (treated as empty).  An optional ``"truncated"`` list carries the fact gatherer's own
+    truncation notes (for example a node budget that left functions unscanned); any such
+    note makes every count a lower bound.  Raises :class:`~.errors.ParseError` on malformed
+    input.  Passing a :class:`~.model.WorkBudget` lets a caller (or a test) set a tighter
+    ceiling.
     """
     data = _require_mapping(raw)
     if budget is None:
         budget = WorkBudget(MAX_WORK)
-    truncated: List[str] = []
+    truncated: List[str] = _gatherer_notes(data.get("truncated", []))
+    gatherer_partial = bool(truncated)
 
     reg_sites, reg_note = parse_registrations(data.get("registrations", []))
     if reg_note:
@@ -114,8 +139,16 @@ def analyze(raw: object, budget: Optional[WorkBudget] = None) -> Report:
     if obj_note:
         truncated.append(obj_note)
 
-    reg_rows, fixed, dynamic = classify_registrations(reg_sites, budget)
+    # Each registration site costs one budget unit in the protocol-sequence witness count
+    # and one in classification; each object site costs one unit.
+    before = budget.remaining
+    reg_rows, fixed, dynamic = classify_registrations(reg_sites, budget, inventory_complete=reg_note is None)
+    reg_units = before - budget.remaining
+    endpoints_counted = reg_units >= len(reg_sites)
+    reg_classified = max(0, reg_units - len(reg_sites))
+    before = budget.remaining
     obj_rows = classify_objects(obj_sites, budget)
+    obj_classified = before - budget.remaining
 
     collector = _Collector()
     for row in reg_rows:
@@ -125,13 +158,18 @@ def analyze(raw: object, budget: Optional[WorkBudget] = None) -> Report:
     rows = collector.finalize()
 
     if budget.exhausted:
+        classified = reg_classified + obj_classified
         truncated.append(
-            "analysis work budget reached; the squattability map is a lower bound and may miss some rows"
+            f"analysis work budget reached after classifying {classified} of "
+            f"{len(reg_sites) + len(obj_sites)} site(s) ({reg_classified} of {len(reg_sites)} registration, "
+            f"{obj_classified} of {len(obj_sites)} object); the squattability map is a lower bound and "
+            "may miss some rows"
         )
     if collector.dropped:
         total = len(rows) + collector.dropped
         truncated.append(f"squattability rows (at least {total}, reported {len(rows)})")
 
+    registrations_lower_bound = gatherer_partial or reg_note is not None
     try:
         return Report(
             rows=tuple(rows),
@@ -141,6 +179,9 @@ def analyze(raw: object, budget: Optional[WorkBudget] = None) -> Report:
             dynamic_endpoint_count=dynamic,
             truncated=tuple(truncated),
             clean=not rows,
+            registrations_lower_bound=registrations_lower_bound,
+            objects_lower_bound=gatherer_partial or obj_note is not None,
+            endpoints_lower_bound=registrations_lower_bound or not endpoints_counted,
         )
     except (TypeError, ValueError) as exc:  # pragma: no cover - parts were validated above
         raise ParseError(str(exc), "report") from exc
@@ -168,11 +209,22 @@ def to_rows(report: Report) -> List[Dict[str, Any]]:
 
 
 def to_summary(report: Report) -> Dict[str, Any]:
-    """A compact JSON-ready summary: counts, per-category and per-severity totals, rows."""
+    """A compact JSON-ready summary: counts, per-category and per-severity totals, rows.
+
+    ``complete`` is false when anything was truncated; ``lower_bound`` then says which
+    counts are lower bounds (``rows`` covers ``by_category``, ``by_severity`` and ``rows``).
+    """
     by_category = report.by_category()
     by_severity = report.by_severity()
     return {
         "clean": report.clean,
+        "complete": report.complete,
+        "lower_bound": {
+            "registrations": report.registrations_lower_bound,
+            "objects": report.objects_lower_bound,
+            "endpoints": report.endpoints_lower_bound,
+            "rows": not report.complete,
+        },
         "counts": {
             "registrations": report.registration_count,
             "objects": report.object_count,
@@ -195,12 +247,25 @@ def _cell(text: str) -> str:
     return text.replace("\\", "\\\\").replace("|", "\\|")
 
 
+def _count(value: int, lower_bound: bool) -> str:
+    """A count as text, prefixed with 'at least' when it is a lower bound."""
+    return f"at least {value}" if lower_bound else str(value)
+
+
 def _counts_line(report: Report) -> str:
+    endpoints = report.endpoints_lower_bound
     return (
-        f"{report.registration_count} endpoint-registration site(s) "
-        f"({report.fixed_endpoint_count} fixed, {report.dynamic_endpoint_count} dynamic protocol sequence(s)) "
-        f"and {report.object_count} named-object creation site(s)."
+        f"{_count(report.registration_count, report.registrations_lower_bound)} endpoint-registration site(s) "
+        f"({_count(report.fixed_endpoint_count, endpoints)} fixed, "
+        f"{_count(report.dynamic_endpoint_count, endpoints)} dynamic protocol sequence(s)) "
+        f"and {_count(report.object_count, report.objects_lower_bound)} named-object creation site(s)."
     )
+
+
+def _no_rows_line(report: Report) -> str:
+    if report.complete:
+        return "No squattability rows were found."
+    return "No squattability rows were found in the analyzed portion."
 
 
 def _row_line(row: SquatRow) -> str:
@@ -211,7 +276,7 @@ def text_report(report: Report, title: str = DEFAULT_TITLE) -> str:
     """A plain-text report (also used as the plaintext body of the Markdown report)."""
     lines = [title, "=" * len(title), "", _counts_line(report), ""]
     if report.clean:
-        lines.append("No squattability rows were found.")
+        lines.append(_no_rows_line(report))
     else:
         for row in report.rows:
             lines.append(_row_line(row))
@@ -224,7 +289,7 @@ def markdown_report(report: Report, title: str = DEFAULT_TITLE) -> str:
     """A Markdown report grouping the rows by category, most severe first."""
     lines = [f"# {title}", "", _counts_line(report), ""]
     if report.clean:
-        lines.append("No squattability rows were found.")
+        lines.append(_no_rows_line(report))
         for note in report.truncated:
             lines.append("")
             lines.append(f"> Note: {note}.")
@@ -233,7 +298,7 @@ def markdown_report(report: Report, title: str = DEFAULT_TITLE) -> str:
     for category in CATEGORIES:
         if not by_category[category]:
             continue
-        lines.append(f"## {_CATEGORY_TITLES[category]} ({by_category[category]})")
+        lines.append(f"## {_CATEGORY_TITLES[category]} ({_count(by_category[category], not report.complete)})")
         lines.append("")
         lines.append("| Severity | Surface | Address | API | Kind | Detail |")
         lines.append("| --- | --- | --- | --- | --- | --- |")

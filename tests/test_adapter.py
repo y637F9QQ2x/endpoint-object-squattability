@@ -139,3 +139,84 @@ def test_show_report_logs_without_ui():
     adapter.show_report(view, "T", "# md", "plain")
     assert view.reports == []
     assert any("plain" in text for text in bn.logs("info"))
+
+
+def _var(index=0):
+    return bn.Variable(bn.VariableSourceType.StackVariableSourceType, index, index)
+
+
+def test_fake_instructions_are_statement_level_like_the_real_api():
+    """The fake must not flatten sub-expressions, or nested calls would pass by accident (B-B1)."""
+    view = bn.BinaryView()
+    call = _call(view, "CreateEventW", 0x10, 0x900)
+    init = bn.HighLevelILVarInit(_var(), call, address=0x10)
+    hlil = bn.HighLevelILFunction(root=bn.HighLevelILBlock([init]))
+    assert hlil.instructions == [init]
+
+
+def test_build_facts_finds_assigned_conditional_and_nested_calls():
+    """Calls that are an initializer, an assignment source, an if condition or another call's
+    argument are all mapped (B-B1)."""
+    view = bn.BinaryView()
+    pipe_params = [_const(3) for _ in range(8)]
+    pipe_params[0] = _ptr(0x5000)
+    nested_pipe = _call(view, "CreateNamedPipeW", 0x40, 0x903, pipe_params)
+    root = bn.HighLevelILBlock(
+        [
+            bn.HighLevelILVarInit(_var(0), _call(view, "CreateEventW", 0x10, 0x900, [_const(0)] * 4), address=0x10),
+            bn.HighLevelILAssign(bn.HighLevelILVar(_var(1)), _call(view, "RpcServerUseProtseqW", 0x20, 0x901), address=0x20),
+            bn.HighLevelILIf(
+                bn.HighLevelILCmpE(_call(view, "RpcEpRegister", 0x30, 0x902), _const(0)),
+                bn.HighLevelILBlock([_call(view, "CreateMutexW", 0x34, 0x904, [_const(0)] * 3)]),
+                address=0x30,
+            ),
+            _call(view, "CloseHandle", 0x40, 0x905, [nested_pipe]),
+        ]
+    )
+    view.add_function(0x1000, "f", bn.HighLevelILFunction(root=root))
+    facts = adapter.build_facts(view)
+    assert sorted(r["api"] for r in facts["registrations"]) == ["RpcEpRegister", "RpcServerUseProtseqW"]
+    objects = {o["api"]: o for o in facts["objects"]}
+    assert set(objects) == {"CreateEventW", "CreateMutexW", "CreateNamedPipeW"}
+    assert objects["CreateNamedPipeW"]["flags"] == 3
+    assert "truncated" not in facts
+
+
+def test_node_budget_exhaustion_is_reported_not_silent(monkeypatch):
+    """Functions left unscanned by the node cap produce a truncation note (B-B3)."""
+    monkeypatch.setattr(adapter, "MAX_NODES", 4)
+    view = bn.BinaryView()
+    for index in range(3):
+        root = bn.HighLevelILBlock([_call(view, "CreateMutexW", 0x10 + index, 0x900 + index, [_const(0)] * 3)])
+        view.add_function(0x1000 + index * 0x100, f"f{index}", bn.HighLevelILFunction(root=root))
+    facts = adapter.build_facts(view)
+    (note,) = facts["truncated"]
+    assert "node budget" in note and "of 3 function(s) were not fully scanned" in note
+    from endpoint_object_squattability.core.report import analyze, text_report
+
+    report = analyze(facts)
+    assert report.complete is False and report.objects_lower_bound is True
+    assert "at least" in text_report(report)
+
+
+def test_build_facts_reports_progress_and_honours_cancellation():
+    view = bn.BinaryView()
+    for index in range(adapter.PROGRESS_EVERY + 1):
+        view.add_function(0x1000 + index, f"f{index}")
+    lines = []
+    adapter.build_facts(view, progress=lines.append, cancelled=lambda: False)
+    assert lines and lines[0].startswith("scanning function 1 of")
+    import pytest
+
+    with pytest.raises(adapter.ScanCancelled):
+        adapter.build_facts(view, progress=lines.append, cancelled=lambda: True)
+
+
+def test_show_report_logs_and_shows_with_ui_on_the_main_thread():
+    """The map is written to the log in the UI too (D-D1); the report goes via the main thread (B-B2)."""
+    bn.UI_ENABLED = True
+    view = bn.BinaryView()
+    adapter.show_report(view, "T", "# md", "plain")
+    assert view.reports == [("T", "# md", "plain")]
+    assert any("plain" in text for text in bn.logs("info"))
+    assert bn.MAIN_THREAD_CALLS

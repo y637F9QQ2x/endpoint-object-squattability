@@ -131,12 +131,16 @@ def _parse_site(raw: object, where: str) -> ObjSite:
     data = _require_mapping(raw, where)
     unknown = set(data) - _OBJ_FIELDS
     if unknown:
-        raise ParseError(f"unknown field(s) {', '.join(sorted(unknown))}", where)
+        raise ParseError(f"unknown field(s) {', '.join(sorted(repr(key) for key in unknown))}", where)
     if "api" not in data:
         raise ParseError("missing 'api'", where)
     if "addr" not in data:
         raise ParseError("missing 'addr'", where)
     api = data["api"]
+    # Reject a non-str api before _kind_of passes it to obj_kind/normalize_callee, whose
+    # str() conversion could raise a bare ValueError or RecursionError or do unbounded work.
+    if not isinstance(api, str):
+        raise ParseError("api must be a str", where)
     # Bound the callee label before it reaches obj_kind/normalize_callee: ObjSite enforces
     # MAX_LABEL, but only after _kind_of runs, so reject an oversized api here so no amount
     # of normalization work is spent on it first.

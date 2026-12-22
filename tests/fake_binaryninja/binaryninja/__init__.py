@@ -511,7 +511,13 @@ class HighLevelILFunction:
 
     @property
     def instructions(self):
-        return list(_walk(self._root))
+        """Statement-level instructions only, like the real (non-AST) generator.
+
+        The real ``instructions`` iterates basic blocks and yields their statements; nested
+        statement bodies are yielded as statements of their own, but sub-expressions (the
+        call inside an assignment, an ``if`` condition or another call's arguments) are not.
+        """
+        return list(_statements(self._root))
 
 
 def _walk(node: Any):
@@ -522,6 +528,80 @@ def _walk(node: Any):
             for item in items:
                 if isinstance(item, HighLevelILInstruction):
                     yield from _walk(item)
+
+
+_BODY_ROLES = ("true", "false", "body", "cases", "default")
+
+
+def _statements(node: Any):
+    """Yield the statements of an AST: blocks are flattened, control statements are yielded
+    and their nested bodies walked, and no sub-expression is ever yielded."""
+    if not isinstance(node, HighLevelILInstruction):
+        return
+    if node.operation == HighLevelILOperation.HLIL_BLOCK:
+        for item in node.body:
+            yield from _statements(item)
+        return
+    yield node
+    for name, value, _type in node.detailed_operands:
+        if name not in _BODY_ROLES:
+            continue
+        items = value if isinstance(value, list) else [value]
+        for item in items:
+            yield from _statements(item)
+
+
+# --------------------------------------------------------------------------- background tasks
+
+
+class BackgroundTask:
+    def __init__(self, initial_progress_text: str = "", can_cancel: bool = False, handle: Any = None) -> None:
+        self.progress = initial_progress_text
+        self.can_cancel = can_cancel
+        self.cancelled = False
+        self.finished = False
+
+    def finish(self) -> None:
+        self.finished = True
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+class BackgroundTaskThread(BackgroundTask):
+    """``start()`` runs ``run()`` synchronously so tests can inspect the outcome right away."""
+
+    started: List["BackgroundTaskThread"] = []
+
+    def __init__(self, initial_progress_text: str = "", can_cancel: bool = False) -> None:
+        super().__init__(initial_progress_text, can_cancel)
+        self._ran = False
+
+    def run(self) -> None:
+        pass
+
+    def start(self) -> None:
+        if self._ran:
+            raise RuntimeError("Can not call run more than once per thread")
+        self._ran = True
+        BackgroundTaskThread.started.append(self)
+        try:
+            self.run()
+        finally:
+            self.finish()
+
+    def join(self, timeout: Optional[float] = None) -> None:
+        return None
+
+
+MAIN_THREAD_CALLS: List[Any] = []
+
+
+def execute_on_main_thread(func: Callable[[], Any]) -> Any:
+    """Runs ``func`` at once (the tests have no event loop) and records the call."""
+    MAIN_THREAD_CALLS.append(func)
+    func()
+    return None
 
 
 # --------------------------------------------------------------------------- functions and views
@@ -593,6 +673,8 @@ def _reset() -> None:
     global UI_ENABLED
     LOG.clear()
     MESSAGES.clear()
+    MAIN_THREAD_CALLS.clear()
+    BackgroundTaskThread.started = []
     Settings._reset()
     PluginCommand._reset()
     UI_ENABLED = False

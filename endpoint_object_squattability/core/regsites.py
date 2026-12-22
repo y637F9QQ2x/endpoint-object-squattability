@@ -121,7 +121,7 @@ def _parse_site(raw: object, where: str) -> RegSite:
     data = _require_mapping(raw, where)
     unknown = set(data) - _REG_FIELDS
     if unknown:
-        raise ParseError(f"unknown field(s) {', '.join(sorted(unknown))}", where)
+        raise ParseError(f"unknown field(s) {', '.join(sorted(repr(key) for key in unknown))}", where)
     if "api" not in data:
         raise ParseError("missing 'api'", where)
     if "addr" not in data:
@@ -165,23 +165,25 @@ def _endpoint_label(site: RegSite) -> str:
     return f"{base} (endpoint {render_name(site.endpoint)})" if site.endpoint else base
 
 
-def _protseq_posture(sites: Tuple[RegSite, ...], budget: WorkBudget) -> Tuple[int, int]:
+def _protseq_posture(sites: Tuple[RegSite, ...], budget: WorkBudget) -> Tuple[int, int, bool]:
     """Count the fixed-endpoint and dynamic-endpoint protocol-sequence sites.
 
     Scanning the whole inventory per registration would be quadratic; this computes the two
     witnesses once and spends one budget unit per site so the whole pass stays bounded.
+    The third value is ``False`` when the budget stopped the pass before every site was
+    counted (the two counts are then lower bounds).
     """
     fixed = 0
     dynamic = 0
     for site in sites:
         if not budget.spend():
-            break
+            return fixed, dynamic, False
         kind = reg_api_kind(site.api)
         if kind == _KIND_PROTSEQ_EP:
             fixed += 1
         elif kind in (_KIND_PROTSEQ, _KIND_ALL):
             dynamic += 1
-    return fixed, dynamic
+    return fixed, dynamic, True
 
 
 def _effective_posture(site: RegSite, has_fixed: bool, has_dynamic: bool) -> Tuple[str, str]:
@@ -230,17 +232,25 @@ def _epm_message(site: RegSite, kind: str, posture: str, inferred: bool) -> str:
 
 
 def classify_registrations(
-    sites: Tuple[RegSite, ...], budget: WorkBudget
+    sites: Tuple[RegSite, ...], budget: WorkBudget, inventory_complete: bool = True
 ) -> Tuple[List[SquatRow], int, int]:
     """The ``EPM-dynamic-first-writer`` rows for the registration inventory.
 
     Returns the rows plus the fixed-endpoint and dynamic-endpoint protocol-sequence counts.
     Only endpoint-mapper registrations (``RpcEpRegister`` / ``RpcEpRegisterNoReplace``)
     produce a row; a registration judged to carry a fixed, well-known endpoint is clean.
+
+    ``inventory_complete`` is ``False`` when ``sites`` is a truncated prefix of the binary's
+    registrations.  The binary-wide protocol-sequence posture is then ambiguous (a witness
+    may lie past the cap), as it is when the budget stops the witness count early, so an
+    unknown per-site posture stays unknown instead of being inferred from a partial inventory.
     """
-    fixed, dynamic = _protseq_posture(sites, budget)
-    has_fixed = fixed > 0
-    has_dynamic = dynamic > 0
+    fixed, dynamic, counted = _protseq_posture(sites, budget)
+    if inventory_complete and counted:
+        has_fixed = fixed > 0
+        has_dynamic = dynamic > 0
+    else:
+        has_fixed = has_dynamic = False  # partial inventory: no binary-wide inference
     rows: List[SquatRow] = []
     for site in sites:
         if not budget.spend():

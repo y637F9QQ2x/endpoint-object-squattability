@@ -16,7 +16,7 @@ backward-slice and value-set verbs supplies the same facts with richer resolutio
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import binaryninja as bn
 
@@ -27,6 +27,7 @@ from .core.regsites import reg_api_kind
 __all__ = [
     "LOGGER_NAME",
     "OBJECT_PARAM_LAYOUT",
+    "ScanCancelled",
     "build_facts",
     "callee_name",
     "function_name",
@@ -248,7 +249,40 @@ def _functions(bv: Any) -> List[Any]:
         return []
 
 
+#: Operands that hold nested statement bodies rather than sub-expressions.  The
+#: statement-level ``instructions`` generator yields those nested statements on its own, so
+#: the expression walk skips them (the same set ``HighLevelILInstruction.traverse`` skips
+#: in its shallow mode).
+_BODY_OPERANDS = frozenset({"true", "false", "body", "cases", "default"})
+#: Functions scanned between two progress updates and cancellation polls.
+PROGRESS_EVERY = 32
+
+
+class ScanCancelled(Exception):
+    """The user cancelled the scan; no partial map is reported."""
+
+
+def _sub_expressions(node: Any) -> List[Any]:
+    children: List[Any] = []
+    for role, value, _type in _detailed_operands(node):
+        if role in _BODY_OPERANDS:
+            continue
+        items = value if isinstance(value, list) else [value]
+        for item in items:
+            if isinstance(item, bn.HighLevelILInstruction):
+                children.append(item)
+    return children
+
+
 def _call_instructions(func: Any, budget: _NodeBudget) -> Iterator[Any]:
+    """Every call expression of ``func``: top-level and nested in a statement.
+
+    ``HighLevelILFunction.instructions`` yields statement-level instructions only, so a
+    call that is the source of an assignment or variable initialization, the condition of
+    an ``if`` or the argument of another call is reached only by walking each statement's
+    sub-expressions.  The walk is iterative (no recursion limit) and every visited node
+    spends one unit of the node budget.
+    """
     hlil = getattr(func, "hlil", None)
     if hlil is None:
         return
@@ -256,26 +290,44 @@ def _call_instructions(func: Any, budget: _NodeBudget) -> Iterator[Any]:
         instructions = list(hlil.instructions)
     except Exception:
         return
-    for node in instructions:
-        if not budget.tick():
-            return
-        if _op_name(node) in _CALL_OPS:
-            yield node
+    for statement in instructions:
+        stack = [statement]
+        while stack:
+            node = stack.pop()
+            if not budget.tick():
+                return
+            if _op_name(node) in _CALL_OPS:
+                yield node
+            stack.extend(reversed(_sub_expressions(node)))
 
 
-def build_facts(bv: Any) -> Dict[str, Any]:
+def build_facts(
+    bv: Any,
+    progress: Optional[Callable[[str], None]] = None,
+    cancelled: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
     """Gather the squattability facts of ``bv`` as the core's input dict.
 
     Returns ``{"registrations": [...], "objects": [...]}`` with one entry per distinct
     tracked call site (endpoint registration / protocol-sequence calls, and named-object
-    creation calls), each carrying the operands resolved at the call site.
+    creation calls), each carrying the operands resolved at the call site.  When the node
+    budget runs out before every function is scanned, a ``"truncated"`` list carries a note
+    saying how many functions were not fully scanned, so the report prints its counts as
+    lower bounds.  ``progress`` receives a status line and ``cancelled`` is polled every
+    :data:`PROGRESS_EVERY` functions; a cancellation raises :class:`ScanCancelled`.
     """
     registrations: Dict[int, Dict[str, Any]] = {}
     objects: Dict[int, Dict[str, Any]] = {}
     budget = _NodeBudget(MAX_NODES)
-    for func in _functions(bv):
-        if budget.remaining <= 0:
-            break
+    functions = _functions(bv)
+    total = len(functions)
+    unscanned = 0
+    for index, func in enumerate(functions):
+        if index % PROGRESS_EVERY == 0:
+            if cancelled is not None and cancelled():
+                raise ScanCancelled(f"cancelled after {index} of {total} function(s)")
+            if progress is not None:
+                progress(f"scanning function {index + 1} of {total}")
         for node in _call_instructions(func, budget):
             addr = _address(node)
             if addr is None:
@@ -289,7 +341,16 @@ def build_facts(bv: Any) -> Dict[str, Any]:
             kind = obj_kind(name)
             if kind is not None:
                 objects.setdefault(addr, _object_fact(bv, name, kind, node, addr))
-    return {"registrations": list(registrations.values()), "objects": list(objects.values())}
+        if budget.remaining <= 0:
+            unscanned = total - index  # this function's walk may have been cut short too
+            break
+    facts: Dict[str, Any] = {"registrations": list(registrations.values()), "objects": list(objects.values())}
+    if unscanned:
+        facts["truncated"] = [
+            f"High Level IL node budget ({MAX_NODES} nodes) reached; {unscanned} of {total} "
+            "function(s) were not fully scanned, so sites may be missing"
+        ]
+    return facts
 
 
 def function_name(func: Any) -> str:
@@ -307,9 +368,14 @@ def view_name(bv: Any) -> str:
         return "binary view"
 
 
+def on_main_thread(action: Callable[[], Any]) -> None:
+    """Run a UI call on the main thread (the scan runs in a background task)."""
+    bn.execute_on_main_thread(action)
+
+
 def show_report(bv: Any, title: str, markdown: str, plaintext: str) -> None:
+    """Write the plain-text map to the log and, when the UI is up, show the Markdown report."""
+    log("info", plaintext)
     shower = getattr(bv, "show_markdown_report", None) if bv is not None else None
     if callable(shower) and ui_enabled():
-        shower(title, markdown, plaintext)
-    else:
-        log("info", plaintext)
+        on_main_thread(lambda: shower(title, markdown, plaintext))

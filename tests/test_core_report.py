@@ -169,3 +169,107 @@ def test_collector_displaces_weaker_rows():
         rp.MAX_ROWS = original
     assert collector.dropped == 1
     assert any(row.severity == "high" for row in final) and len(final) == 2
+
+
+def test_counts_print_at_least_when_sites_were_capped(monkeypatch):
+    """A capped surface prints its counts as 'at least N' in every rendering (A-A4)."""
+    monkeypatch.setattr(regsites, "MAX_SITES", 1)
+    monkeypatch.setattr(objsites, "MAX_SITES", 1)
+    report = analyze(
+        {
+            "registrations": [{"api": "RpcServerUseProtseqW", "addr": 0x8}, {"api": "RpcEpRegister", "addr": 0x9}],
+            "objects": [
+                {"api": "CreateNamedPipeW", "addr": 0x10, "flags": 0},
+                {"api": "CreateNamedPipeW", "addr": 0x11, "flags": 0},
+            ],
+        }
+    )
+    assert report.registrations_lower_bound and report.objects_lower_bound and report.endpoints_lower_bound
+    text = text_report(report)
+    assert "at least 1 endpoint-registration site(s) (at least 0 fixed, at least 1 dynamic" in text
+    assert "at least 1 named-object creation site(s)" in text
+    markdown = markdown_report(report)
+    assert "## Pipe without FIRST_PIPE_INSTANCE (at least 1)" in markdown
+    summary = to_summary(report)
+    assert summary["complete"] is False
+    assert summary["lower_bound"] == {"registrations": True, "objects": True, "endpoints": True, "rows": True}
+
+
+def test_counts_are_exact_when_nothing_was_truncated():
+    report = analyze(_FACTS)
+    assert report.complete is True
+    assert "at least" not in text_report(report) and "at least" not in markdown_report(report)
+    summary = to_summary(report)
+    assert summary["complete"] is True and not any(summary["lower_bound"].values())
+
+
+def test_budget_stop_marks_endpoint_counts_and_reports_the_classified_count():
+    """A budget that stops the witness count makes the protseq counts lower bounds (A-A4)."""
+    report = analyze(_FACTS, budget=WorkBudget(1))
+    assert report.endpoints_lower_bound is True
+    assert report.registrations_lower_bound is False  # every site was parsed
+    (note,) = [n for n in report.truncated if "work budget reached" in n]
+    assert "after classifying 0 of 4 site(s) (0 of 2 registration, 0 of 2 object)" in note
+    assert "at least 0 fixed, at least 1 dynamic" in text_report(report)
+
+
+def test_budget_note_counts_the_sites_classified_before_it_ran_out():
+    # 2 registrations: 2 witness units + 2 classification units; then 1 of 2 objects.
+    report = analyze(_FACTS, budget=WorkBudget(5))
+    (note,) = [n for n in report.truncated if "work budget reached" in n]
+    assert "after classifying 3 of 4 site(s) (2 of 2 registration, 1 of 2 object)" in note
+    assert report.endpoints_lower_bound is False
+    # an exact budget is not exhausted (A-A7)
+    assert analyze(_FACTS, budget=WorkBudget(6)).complete is True
+
+
+def test_clean_but_truncated_report_is_not_complete(monkeypatch):
+    """No rows in a truncated map is not an all-clear (A-A6)."""
+    monkeypatch.setattr(regsites, "MAX_SITES", 1)
+    report = analyze(
+        {"registrations": [{"api": "RpcServerUseProtseqEpW", "addr": 0x8}, {"api": "RpcEpRegister", "addr": 0x9}]}
+    )
+    assert report.rows == () and report.complete is False
+    assert to_summary(report)["complete"] is False
+    for rendered in (text_report(report), markdown_report(report)):
+        assert "No squattability rows were found in the analyzed portion." in rendered
+    budget_report = analyze(_FACTS, budget=WorkBudget(0))
+    assert budget_report.rows == () and budget_report.complete is False
+    assert "in the analyzed portion" in text_report(budget_report)
+
+
+def test_gatherer_truncation_notes_make_every_count_a_lower_bound():
+    """The fact gatherer's own notes (B-B3) reach the report and mark the counts."""
+    raw = dict(_FACTS)
+    raw["truncated"] = ["node budget reached; 3 of 9 function(s) were not fully scanned"]
+    report = analyze(raw)
+    assert report.truncated[0].startswith("node budget reached")
+    assert report.registrations_lower_bound and report.objects_lower_bound and report.endpoints_lower_bound
+    assert "at least 2 endpoint-registration site(s)" in text_report(report)
+    assert analyze({"truncated": []}).complete is True
+
+
+@pytest.mark.parametrize(
+    "notes",
+    ["one note", [5], [""], ["a\nb"], ["x" * 5000], ["n"] * (report_mod.MAX_GATHERER_NOTES + 1)],
+)
+def test_malformed_gatherer_notes_raise_parse_error(notes):
+    with pytest.raises(ParseError):
+        analyze({"truncated": notes})
+
+
+def test_capped_analysis_wall_clock_is_opt_in():
+    """Times analyze() over capped synthetic input; the clock is compared only when opted in."""
+    import os
+    import time
+
+    facts = {
+        "registrations": [{"api": "RpcEpRegister", "addr": a} for a in range(4096)],
+        "objects": [{"api": "CreateNamedPipeW", "addr": a, "flags": 0} for a in range(4096)],
+    }
+    started = time.perf_counter()
+    report = analyze(facts)
+    elapsed = time.perf_counter() - started
+    assert len(report.rows) == 8192  # the functional bound always runs
+    if os.environ.get("ENDPOINT_OBJECT_SQUATTABILITY_PERF"):
+        assert elapsed < 10.0, elapsed

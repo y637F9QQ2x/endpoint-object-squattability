@@ -97,7 +97,20 @@ SIGNATURES = [
     ("function.py", "Function", "start", None),
     ("function.py", "Function", "hlil", None),
     ("interaction.py", None, "show_message_box", ["title", "text"]),
+    ("plugin.py", "BackgroundTaskThread", "__init__", ["initial_progress_text", "can_cancel"]),
+    ("plugin.py", "BackgroundTaskThread", "start", []),
+    ("plugin.py", "BackgroundTaskThread", "run", []),
+    ("plugin.py", "BackgroundTask", "progress", None),
+    ("plugin.py", "BackgroundTask", "cancelled", None),
+    ("mainthread.py", None, "execute_on_main_thread", ["func"]),
 ]
+
+
+def test_real_hlil_instructions_are_statement_level():
+    """The adapter walks sub-expressions because the real generator yields statements only."""
+    node = member("highlevelil.py", "HighLevelILFunction", "instructions")
+    source = ast.unparse(node)
+    assert "basic_blocks" in source and "_walk" not in source
 
 
 @pytest.mark.parametrize("module, class_name, name, expected", SIGNATURES, ids=lambda value: str(value))

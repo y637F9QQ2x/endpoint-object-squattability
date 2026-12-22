@@ -61,7 +61,7 @@ def test_metadata_version_api_and_type(manifest):
 
 def test_version(manifest):
     assert VERSION_RE.fullmatch(manifest["version"])
-    assert manifest["version"] == "1.0.0" == __version__
+    assert manifest["version"] == "1.0.1" == __version__
 
 
 def test_name(manifest):
@@ -215,3 +215,20 @@ def test_no_personal_paths_in_shipped_files():
             if name.endswith((".py", ".md", ".json", ".toml", ".yml")) or name in ("LICENSE", ".gitignore", ".gitattributes"):
                 with open(os.path.join(directory, name), encoding="utf-8") as handle:
                     assert pattern.search(handle.read()) is None, os.path.relpath(os.path.join(directory, name), ROOT)
+
+
+def test_prior_art_credits_rpc_racer_to_its_upstream_author():
+    """RPC-Racer and the SafeBreach research are credited to their actual author (D-D3)."""
+    with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as handle:
+        readme = handle.read()
+    prior_art = readme.split("\n## Prior art\n", 1)[1].split("\n## ", 1)[0]
+    assert "https://github.com/SafeBreach-Labs/RPC-Racer" in prior_art
+    assert "Ron Ben Yizhak" in prior_art and "BSD-3-Clause" in prior_art
+    assert "gmh5225" not in prior_art and "Dor Segal" not in prior_art
+
+
+def test_readme_names_no_internal_tooling():
+    """The public README does not point at unpublished internal tooling (D-D4)."""
+    with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as handle:
+        readme = handle.read()
+    assert "research project" not in readme and "value-set verbs" not in readme

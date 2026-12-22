@@ -109,3 +109,76 @@ def test_unclassified_calls_are_clean():
     view.add_function(0x1000, "plain", bn.HighLevelILFunction(root=root))
     report = plugin.map_squattability(view)
     assert report.clean is True
+
+
+def test_command_runs_the_scan_in_a_cancellable_background_task():
+    """The menu command starts a BackgroundTaskThread with progress, not an inline scan (B-B2)."""
+    plugin.register()
+    bn.UI_ENABLED = True
+    command = bn.PluginCommand.find("Endpoint Object Squattability\\Map Squattability")
+    view, _ = _view_with_issues()
+    assert command.action(view) is None
+    (task,) = bn.BackgroundTaskThread.started
+    assert isinstance(task, bn.BackgroundTaskThread) and task.can_cancel is True
+    assert task.finished is True and task.report is not None and not task.report.clean
+    assert "scanning function" in task.progress
+    assert view.reports  # shown from the task via the main thread
+    assert bn.MAIN_THREAD_CALLS
+
+
+def test_cancelled_scan_shows_no_report(monkeypatch):
+    plugin.register()
+    bn.UI_ENABLED = True
+    original = plugin._ScanTask.__init__
+
+    def _init(self, bv):
+        original(self, bv)
+        self.cancel()  # the user pressed cancel before the first poll
+
+    monkeypatch.setattr(plugin._ScanTask, "__init__", _init)
+    view, _ = _view_with_issues()
+    plugin.start_map_squattability(view)
+    (task,) = bn.BackgroundTaskThread.started
+    assert task.report is None and view.reports == []
+    assert bn.logs("warn", "cancelled")
+
+
+def test_failed_background_scan_is_logged(monkeypatch):
+    plugin.register()
+
+    def _boom(bv, **kwargs):
+        raise RuntimeError("core unavailable")
+
+    monkeypatch.setattr(adapter, "build_facts", _boom)
+    view, _ = _view_with_issues()
+    plugin.start_map_squattability(view)
+    assert bn.logs("error", "core unavailable")
+
+
+def test_report_off_logs_the_whole_map():
+    """With Show Report off the map itself, not only a summary, goes to the log (D-D2)."""
+    plugin.register()
+    bn.Settings.values["endpoint_object_squattability.showReport"] = False
+    view, _ = _view_with_issues()
+    plugin.map_squattability(view)
+    assert any("pipe-without-FIRST_PIPE_INSTANCE" in text for text in bn.logs("info"))
+
+
+def test_ui_report_is_also_logged():
+    """In the UI the Markdown report is shown and the map is written to the log (D-D1)."""
+    plugin.register()
+    bn.UI_ENABLED = True
+    view, _ = _view_with_issues()
+    plugin.map_squattability(view)
+    assert view.reports
+    assert any("EPM-dynamic-first-writer" in text for text in bn.logs("info"))
+
+
+def test_node_budget_truncation_is_logged_as_warning(monkeypatch):
+    """The adapter's node-cap truncation reaches the warn log and the report (B-B3)."""
+    plugin.register()
+    monkeypatch.setattr(adapter, "MAX_NODES", 2)
+    view, _ = _view_with_issues()
+    report = plugin.map_squattability(view)
+    assert report.complete is False
+    assert bn.logs("warn", "not fully scanned")
