@@ -325,7 +325,35 @@ def test_function_names_have_non_printable_characters_escaped():
 
 def test_escaped_function_names_are_still_capped():
     shown = report_mod._site(0x10, {0x10: "\x1b" * 200})
-    assert len(shown) == len("0x10 in ") + report_mod.MAX_LABEL and shown.endswith("...")
+    # 63 whole four-character escapes fit in MAX_LABEL - 3; the cap never splits one.
+    assert shown == "0x10 in " + "\\x1b" * 63 + "..."
+    assert len(shown) <= len("0x10 in ") + report_mod.MAX_LABEL
+
+
+def test_cap_never_cuts_an_escape_in_half():
+    cap = report_mod.MAX_LABEL
+    name = "a" * (cap - 4) + "\x1b" + "b" * 10
+    shown = report_mod._site(0x10, {0x10: name})
+    assert shown == "0x10 in " + "a" * (cap - 4) + "..."
+    assert "\\x1..." not in shown and "\\x..." not in shown
+    # Every possible cut point keeps escapes whole.
+    for pad in range(cap - 8, cap + 2):
+        label = report_mod._site(0x10, {0x10: "a" * pad + "\U000e0001" * 3})[len("0x10 in ") :]
+        assert len(label) <= cap
+        body = label[:-3] if label.endswith("...") else label
+        assert body.count("\\U") * 10 == len(body) - body.count("a")
+
+
+def test_literal_backslash_is_not_mistaken_for_an_escape():
+    real = report_mod._site(0x10, {0x10: "a\\x1bb"})
+    escaped = report_mod._site(0x10, {0x10: "a\x1bb"})
+    assert real == "0x10 in a\\\\x1bb"
+    assert escaped == "0x10 in a\\x1bb"
+    assert real != escaped
+    assert report_mod._escape_unprintable("dir\\name") == "dir\\\\name"
+    # A long backslash run is still capped on whole pieces.
+    shown = report_mod._site(0x10, {0x10: "\\" * 300})
+    assert shown == "0x10 in " + "\\\\" * 126 + "..."
 
 
 def test_cell_escapes_html_and_code_span_characters():

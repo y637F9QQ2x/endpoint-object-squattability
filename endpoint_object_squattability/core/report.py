@@ -243,17 +243,18 @@ def _addr(value: Optional[int]) -> str:
     return f"{value:#x}" if value is not None else "-"
 
 
-def _escape_unprintable(text: str) -> str:
-    """``text`` with every non-printable character shown as a ``\\x``/``\\u``/``\\U`` escape.
+def _escaped_pieces(text: str) -> List[str]:
+    """One display piece per character of ``text``: the character itself or its escape.
 
-    Control characters (ESC and the other C0/C1 codes), line and paragraph separators,
-    format characters and unassigned code points can rewrite a terminal or split a log
-    line, so a name taken from the binary is never written raw.
+    A non-printable character becomes a ``\\x``/``\\u``/``\\U`` escape and a literal
+    backslash becomes ``\\\\``, so an escape in the output is never ambiguous with the same
+    text in the original name.
     """
-    if text.isprintable():
-        return text
     parts = []
     for ch in text:
+        if ch == "\\":
+            parts.append("\\\\")
+            continue
         if ch.isprintable():
             parts.append(ch)
             continue
@@ -264,7 +265,35 @@ def _escape_unprintable(text: str) -> str:
             parts.append(f"\\u{code:04x}")
         else:
             parts.append(f"\\U{code:08x}")
-    return "".join(parts)
+    return parts
+
+
+def _escape_unprintable(text: str) -> str:
+    """``text`` with every non-printable character shown as a ``\\x``/``\\u``/``\\U`` escape.
+
+    Control characters (ESC and the other C0/C1 codes), line and paragraph separators,
+    format characters and unassigned code points can rewrite a terminal or split a log
+    line, so a name taken from the binary is never written raw.  A literal backslash is
+    shown doubled so it cannot be mistaken for an escape.
+    """
+    if text.isprintable() and "\\" not in text:
+        return text
+    return "".join(_escaped_pieces(text))
+
+
+def _capped_label(text: str) -> str:
+    """``text`` escaped and shortened to :data:`MAX_LABEL` characters on whole escapes."""
+    pieces = _escaped_pieces(text)
+    if sum(len(piece) for piece in pieces) <= MAX_LABEL:
+        return "".join(pieces)
+    kept = []
+    used = 0
+    for piece in pieces:
+        if used + len(piece) > MAX_LABEL - 3:
+            break
+        kept.append(piece)
+        used += len(piece)
+    return "".join(kept) + "..."
 
 
 def _site(value: Optional[int], functions: Optional[Mapping[int, str]]) -> str:
@@ -280,10 +309,7 @@ def _site(value: Optional[int], functions: Optional[Mapping[int, str]]) -> str:
     name = functions.get(value)
     if not isinstance(name, str) or not name or any(ch in name for ch in "\x00\r\n"):
         return text
-    name = _escape_unprintable(name)
-    if len(name) > MAX_LABEL:
-        name = name[: MAX_LABEL - 3] + "..."
-    return f"{text} in {name}"
+    return f"{text} in {_capped_label(name)}"
 
 
 def _cell(text: str) -> str:
