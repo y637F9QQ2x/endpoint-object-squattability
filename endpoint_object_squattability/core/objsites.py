@@ -123,7 +123,7 @@ API_KINDS: Mapping[str, str] = MappingProxyType({
     **{prefix + stem: kind for stem, kind in NATIVE_KINDS for prefix in ("nt", "zw")},
 })
 
-_OBJ_FIELDS = frozenset({"api", "addr", "kind", "flags", "security", "name", "anonymous"})
+_OBJ_FIELDS = frozenset({"api", "addr", "kind", "flags", "security", "name", "anonymous", "max_instances"})
 
 #: Known shared named-object kinds (everything but the pipe, classified by its flag, and
 #: the catch-all other kind, classified only when the descriptor is squattable).
@@ -170,7 +170,7 @@ def _parse_site(raw: object, where: str) -> ObjSite:
     if isinstance(api, str) and len(api) > MAX_LABEL:
         raise ParseError(f"api must be a single line of at most {MAX_LABEL} characters", where)
     kwargs: Dict[str, Any] = {"api": api, "addr": data["addr"], "kind": _kind_of(data, where)}
-    for name in ("flags", "security", "name", "anonymous"):
+    for name in ("flags", "security", "name", "anonymous", "max_instances"):
         if name in data:
             kwargs[name] = data[name]
     try:
@@ -288,23 +288,37 @@ def _pipe_rows(site: ObjSite, guarded: Optional[Mapping[str, int]] = None) -> Li
 
 
 def _pipe_dacl_row(site: ObjSite) -> SquatRow:
-    """The row for a pipe whose explicit NULL DACL lets anyone add a pipe instance.
+    """The row for a pipe whose explicit NULL DACL lets anyone add an instance or connect.
 
     A permissive DACL grants FILE_CREATE_PIPE_INSTANCE to every principal, so a
     lower-privileged process can create its own instance of the pipe and receive client
-    connections even when FILE_FLAG_FIRST_PIPE_INSTANCE guards the first instance.
+    connections even when FILE_FLAG_FIRST_PIPE_INSTANCE guards the first instance.  That
+    needs a free instance slot: with ``nMaxInstances`` resolved to 1 a further
+    CreateNamedPipe fails with ERROR_PIPE_BUSY, so the row then states only the client-access
+    risk (anyone may open and connect to the pipe) at medium severity.  An unresolved
+    ``nMaxInstances`` keeps the instance-addition row.
     """
     where = f"{site.api} at {site.addr:#x}"
-    return SquatRow(
-        category=CATEGORY_OBJECT,
-        severity="high",
-        surface=SURFACE_OBJECT,
-        message=(
+    if site.max_instances == 1:
+        severity = "medium"
+        message = (
+            f"the named pipe created by {where} ({_name_phrase(site)}) is given an explicit NULL DACL, "
+            "which grants every principal access, so a lower-privileged process can open and connect to "
+            "the pipe; nMaxInstances is 1, so no other process can add an instance of it"
+        )
+    else:
+        severity = "high"
+        message = (
             f"the named pipe created by {where} ({_name_phrase(site)}) is given an explicit NULL DACL, "
             "which grants FILE_CREATE_PIPE_INSTANCE to every principal, so a lower-privileged process can "
             "add its own instance of the pipe and receive client connections even when "
             "FILE_FLAG_FIRST_PIPE_INSTANCE is set"
-        ),
+        )
+    return SquatRow(
+        category=CATEGORY_OBJECT,
+        severity=severity,
+        surface=SURFACE_OBJECT,
+        message=message,
         addr=site.addr,
         api=site.api,
         kind=site.kind,

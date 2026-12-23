@@ -306,3 +306,32 @@ def test_bad_or_long_function_names_are_guarded():
     assert "x" * 254 not in text
     assert report_mod._site(None, {0: "f"}) == "-"
     assert report_mod._site(0x10, {0x10: 5}) == "0x10"
+
+
+# --------------------------------------------------------------------------- display sanitizing
+
+
+def test_function_names_have_non_printable_characters_escaped():
+    report = analyze(_FACTS)
+    names = {0x20: "a\x1b[31mred\u2028b\u200e\U000e0001c", 0x24: "plain"}
+    text = text_report(report, functions=names)
+    markdown = markdown_report(report, functions=names)
+    for rendered in (text, markdown):
+        assert "\x1b" not in rendered and "\u2028" not in rendered and "\u200e" not in rendered
+        assert "\U000e0001" not in rendered
+    assert "0x20 in a\\x1b[31mred\\u2028b\\u200e\\U000e0001c" in text
+    assert report_mod._escape_unprintable("ok name") == "ok name"
+
+
+def test_escaped_function_names_are_still_capped():
+    shown = report_mod._site(0x10, {0x10: "\x1b" * 200})
+    assert len(shown) == len("0x10 in ") + report_mod.MAX_LABEL and shown.endswith("...")
+
+
+def test_cell_escapes_html_and_code_span_characters():
+    assert report_mod._cell("<int>") == "\\<int\\>"
+    assert report_mod._cell("a`b") == "a\\`b"
+    report = analyze(_FACTS)
+    markdown = markdown_report(report, functions={0x20: "operator<<int>`x"})
+    assert "0x20 in operator\\<\\<int\\>\\`x" in markdown
+    assert "<int>" not in markdown

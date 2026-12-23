@@ -354,3 +354,37 @@ def test_anonymous_permissive_pipe_is_skipped():
         [{"api": "CreateNamedPipeW", "addr": 0x10, "flags": 0, "security": SD_PERMISSIVE, "anonymous": True}]
     )
     assert rows == []
+
+
+# --------------------------------------------------------------------------- review fixes
+
+
+def test_mailslot_row_names_the_global_namespace():
+    (row,) = _classify([{"api": "CreateMailslotW", "addr": 0x10, "security": SD_NULL, "name": "\\\\.\\mailslot\\m"}])
+    assert "global namespace" in row.message and "session namespace" not in row.message
+
+
+def _permissive_pipe(**extra):
+    site = {"api": "CreateNamedPipeW", "addr": 0x10, "security": SD_PERMISSIVE, "name": "\\\\.\\pipe\\p",
+            "flags": FILE_FLAG_FIRST_PIPE_INSTANCE}
+    site.update(extra)
+    return [row for row in _classify([site]) if row.category == CATEGORY_OBJECT]
+
+
+def test_permissive_single_instance_pipe_claims_no_instance_addition():
+    (row,) = _permissive_pipe(max_instances=1)
+    assert row.severity == "medium"
+    assert "FILE_CREATE_PIPE_INSTANCE" not in row.message and "add its own instance" not in row.message
+    assert "open and connect" in row.message and "nMaxInstances is 1" in row.message
+
+
+@pytest.mark.parametrize("extra", [{}, {"max_instances": None}, {"max_instances": 2}, {"max_instances": 255}])
+def test_permissive_pipe_with_spare_or_unknown_instances_keeps_the_high_row(extra):
+    (row,) = _permissive_pipe(**extra)
+    assert row.severity == "high" and "add its own instance" in row.message
+
+
+@pytest.mark.parametrize("bad", [-1, 1 << 32, True, "1", 1.0])
+def test_max_instances_is_validated(bad):
+    with pytest.raises(ParseError):
+        parse_objects([{"api": "CreateNamedPipeW", "addr": 0x10, "max_instances": bad}])

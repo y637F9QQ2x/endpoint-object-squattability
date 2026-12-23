@@ -55,3 +55,26 @@ def test_namespace_of():
     assert namespace_of("MyEvent") == NS_SESSION
     assert namespace_of("\\BaseNamedObjects\\Foo") == NS_GLOBAL
     assert namespace_of("/Global/slashes") == NS_GLOBAL
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "\\\\.\\mailslot\\m",
+        "\\\\.\\MailSlot\\dir\\m",
+        "//./mailslot/m",
+        "\\\\.\\pipe\\p",
+        "\\Device\\Mailslot\\m",
+        "\\Device\\NamedPipe\\p",
+        "\\GLOBAL??\\Foo",
+    ],
+)
+def test_namespace_of_device_paths_is_global(name):
+    """Mailslots, pipe paths and \\GLOBAL?? names are machine-wide, not session-local."""
+    assert namespace_of(name) == NS_GLOBAL
+
+
+def test_namespace_of_dos_devices_and_lookalikes_stay_session():
+    assert namespace_of("\\??\\Foo") == NS_SESSION  # the logon-session DosDevices first
+    assert namespace_of("mailslot\\m") == NS_SESSION
+    assert namespace_of("Devices\\x") == NS_SESSION

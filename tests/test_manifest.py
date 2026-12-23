@@ -232,3 +232,11 @@ def test_readme_names_no_internal_tooling():
     with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as handle:
         readme = handle.read()
     assert "research project" not in readme and "value-set verbs" not in readme
+
+
+def test_review_row_promise_is_qualified_for_the_catch_all_kind(manifest):
+    """Mailslots, keyed events, symbolic links and directories give no row when unresolved, so
+    the longdescription must not promise a review row for every unresolved operand."""
+    long = manifest["longdescription"]
+    assert "an unresolved operand becomes a low-severity review row" not in long
+    assert "reported only when their descriptor resolves as squattable" in long

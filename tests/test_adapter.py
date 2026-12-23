@@ -334,6 +334,9 @@ class _OddView:
         return self._readable
 
     def read(self, addr, length):
+        if length == 4:  # the nLength header (the 64-bit field reads are 8 bytes): a valid size
+            order = "big" if getattr(getattr(self, "endianness", None), "name", "") == "BigEndian" else "little"
+            return (24).to_bytes(4, order)
         return self._data
 
     def is_offset_writable(self, addr):
@@ -421,7 +424,7 @@ def _mixed_view():
 def test_reference_driven_scan_matches_the_full_walk(monkeypatch):
     view = _mixed_view()
     driven = adapter.build_facts(view)
-    monkeypatch.setattr(adapter, "_referencing_starts", lambda bv: None)
+    monkeypatch.setattr(adapter, "_referencing_starts", lambda bv, *args: None)
     full = adapter.build_facts(view)
     assert driven == full
     assert sorted(o["addr"] for o in driven["objects"]) == [0x10, 0x40]
@@ -503,3 +506,90 @@ def test_site_functions_tolerates_a_failing_lookup():
             raise RuntimeError("no analysis")
 
     assert adapter.site_functions(_Broken(), [0x10]) == {}
+
+
+# --------------------------------------------------------------------------- review fixes
+
+
+def _tracked_view(count):
+    """``count`` functions, each calling its own tracked import (one symbol per function)."""
+    view = bn.BinaryView()
+    for index in range(count):
+        root = bn.HighLevelILBlock([_call(view, "CreateEventW", 0x10 + index, 0x900 + index, [_const(0)] * 4)])
+        view.add_function(0x1000 + index * 0x100, f"f{index}", bn.HighLevelILFunction(root=root))
+    return view
+
+
+def test_reference_pre_pass_honours_cancellation_before_any_code_reference():
+    view = _tracked_view(3)
+    with pytest.raises(adapter.ScanCancelled):
+        adapter.build_facts(view, progress=lambda text: None, cancelled=lambda: True)
+    assert view.code_ref_calls == []  # nothing of the pre-pass ran after the cancellation
+
+
+def test_reference_pre_pass_is_cancellable_between_tracked_symbols():
+    view = _tracked_view(adapter.PROGRESS_EVERY + 2)
+    def cancelled():
+        return len(view.code_ref_calls) >= adapter.PROGRESS_EVERY
+
+    with pytest.raises(adapter.ScanCancelled, match="tracked symbol"):
+        adapter.build_facts(view, cancelled=cancelled)
+    assert len(view.code_ref_calls) == adapter.PROGRESS_EVERY  # stopped before the next target
+
+
+def test_reference_pre_pass_reports_progress():
+    view = _tracked_view(adapter.PROGRESS_EVERY + 1)
+    lines = []
+    adapter.build_facts(view, progress=lines.append, cancelled=lambda: False)
+    total = adapter.PROGRESS_EVERY + 1
+    assert f"reading symbol 1 of {total}" in lines
+    assert f"reading symbol {adapter.PROGRESS_EVERY + 1} of {total}" in lines
+    assert f"finding references to tracked symbol 1 of {total}" in lines
+    assert lines.index(f"reading symbol 1 of {total}") < lines.index(f"scanning function 1 of {total}")
+
+
+def test_zeroed_or_wrong_length_sa_bytes_are_unknown():
+    """Read-only bytes that are not a SECURITY_ATTRIBUTES (nLength != 3 pointer widths) prove nothing."""
+    view = bn.BinaryView()
+    view.map_data(0x7000, bytes(24))  # all zero: nLength 0
+    view.map_data(0x7100, (12).to_bytes(8, "little") + bytes(16))  # the 32-bit size on a 64-bit view
+    view.map_data(0x7200, (0x41414141).to_bytes(8, "little") + (0x9000).to_bytes(8, "little") + bytes(8))
+    facts = _facts(
+        view,
+        _event_with_sa(view, 0x7000),
+        _event_with_sa(view, 0x7100, site=0x34, target=0x904),
+        _event_with_sa(view, 0x7200, site=0x38, target=0x905),
+    )
+    assert {o["addr"]: o["security"] for o in facts["objects"]} == {0x30: SD_UNKNOWN, 0x34: SD_UNKNOWN, 0x38: SD_UNKNOWN}
+
+
+def test_sa_with_the_right_length_on_each_width_is_judged():
+    view32 = bn.BinaryView(address_size=4)
+    view32.map_data(0x7000, (12).to_bytes(4, "little") + bytes(8))
+    assert adapter._attributes_posture(view32, 0x7000) == SD_NULL
+    view32.map_data(0x7100, (24).to_bytes(4, "little") + bytes(8))  # the 64-bit size on a 32-bit view
+    assert adapter._attributes_posture(view32, 0x7100) == SD_UNKNOWN
+    view = bn.BinaryView()
+    view.map_data(0x7000, bytes(2))  # nLength cut short
+    assert adapter._attributes_posture(view, 0x7000) == SD_UNKNOWN
+
+
+def test_pipe_max_instances_is_read_from_the_fourth_operand():
+    view = bn.BinaryView()
+    single = [_ptr(0x5000), _const(3), _const(0), _const(1)] + [_const(0)] * 4
+    computed = [_ptr(0x5000), _const(3), _const(0), _var_param(2)] + [_const(0)] * 4
+    oversized = [_ptr(0x5000), _const(3), _const(0), _const(1 << 40)] + [_const(0)] * 4
+    facts = _facts(
+        view,
+        _call(view, "CreateNamedPipeW", 0x10, 0x900, single),
+        _call(view, "CreateNamedPipeA", 0x14, 0x901, computed),
+        _call(view, "CreateNamedPipeW", 0x18, 0x902, oversized),
+        _call(view, "CreateEventW", 0x1C, 0x903, [_const(0), _const(0), _const(0), _const(1)]),
+    )
+    by_addr = {o["addr"]: o for o in facts["objects"]}
+    assert by_addr[0x10]["max_instances"] == 1
+    for addr in (0x14, 0x18, 0x1C):
+        assert "max_instances" not in by_addr[addr]
+    from endpoint_object_squattability.core.report import analyze
+
+    analyze(facts)  # the new fact is accepted by the core

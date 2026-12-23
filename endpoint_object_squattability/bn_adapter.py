@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tupl
 
 import binaryninja as bn
 
-from .core.model import EP_UNKNOWN, OBJ_PORT, SD_NULL, SD_PRESENT, SD_UNKNOWN, normalize_callee
+from .core.model import EP_UNKNOWN, MAX_INSTANCES, OBJ_PORT, SD_NULL, SD_PRESENT, SD_UNKNOWN, normalize_callee
 from .core.objsites import NATIVE_KINDS, obj_kind
 from .core.regsites import reg_api_kind
 
@@ -32,6 +32,7 @@ __all__ = [
     "LOGGER_NAME",
     "NATIVE_OA_INDEX",
     "OBJECT_PARAM_LAYOUT",
+    "PIPE_MAX_INSTANCES_INDEX",
     "ScanCancelled",
     "build_facts",
     "callee_name",
@@ -100,6 +101,10 @@ OBJECT_PARAM_LAYOUT: Dict[str, Tuple[Optional[int], Optional[int], Optional[int]
     "createjobobjecta": (1, None, 0),
     "createjobobjectw": (1, None, 0),
 }
+
+#: Parameter position (0-based) of the ``nMaxInstances`` operand of the Win32 named-pipe
+#: creation callees: ``CreateNamedPipe(lpName, dwOpenMode, dwPipeMode, nMaxInstances, ...)``.
+PIPE_MAX_INSTANCES_INDEX: Dict[str, int] = {"createnamedpipe": 3, "createnamedpipea": 3, "createnamedpipew": 3}
 
 #: Parameter position (0-based) of the ``POBJECT_ATTRIBUTES`` operand of the native creation
 #: calls, for both the ``Nt*`` and the ``Zw*`` spelling.  The port calls take it second
@@ -201,7 +206,10 @@ def _attributes_posture(bv: Any, sa_addr: int) -> str:
     """The posture of a constant ``SECURITY_ATTRIBUTES`` pointer, read from the view.
 
     ``lpSecurityDescriptor`` follows the 32-bit ``nLength`` at pointer alignment (offset 8
-    on 64-bit, 4 on 32-bit).  A non-NULL field is an explicit descriptor
+    on 64-bit, 4 on 32-bit).  The bytes are judged only when ``nLength`` holds the
+    structure size (three pointer widths: 24 on 64-bit, 12 on 32-bit); anything else is not
+    recognizably a ``SECURITY_ATTRIBUTES`` and is :data:`SD_UNKNOWN`.  A non-NULL field is an
+    explicit descriptor
     (:data:`SD_PRESENT`).  A NULL field in read-only data is :data:`SD_NULL` (the token
     default DACL).  A NULL field in writable data may be filled in at run time, and an
     unreadable field cannot be judged; both are :data:`SD_UNKNOWN`.  Never raises.
@@ -214,15 +222,21 @@ def _attributes_posture(bv: Any, sa_addr: int) -> str:
         return SD_UNKNOWN
     field = sa_addr + size
     try:
-        if not bv.is_offset_readable(field):
+        if not bv.is_offset_readable(sa_addr) or not bv.is_offset_readable(field):
             return SD_UNKNOWN
+        header = bv.read(sa_addr, 4)
         data = bv.read(field, size)
     except Exception:
+        return SD_UNKNOWN
+    if not isinstance(header, (bytes, bytearray)) or len(header) != 4:
         return SD_UNKNOWN
     if not isinstance(data, (bytes, bytearray)) or len(data) != size:
         return SD_UNKNOWN
     endianness = getattr(getattr(bv, "endianness", None), "name", "")
-    value = int.from_bytes(bytes(data), "big" if endianness == "BigEndian" else "little")
+    order = "big" if endianness == "BigEndian" else "little"
+    if int.from_bytes(bytes(header), order) != 3 * size:
+        return SD_UNKNOWN  # nLength is not sizeof(SECURITY_ATTRIBUTES): not one
+    value = int.from_bytes(bytes(data), order)
     if value != 0:
         return SD_PRESENT
     try:
@@ -291,6 +305,9 @@ def _object_fact(bv: Any, name: str, kind: str, node: Any, addr: int) -> Dict[st
     flags = _const_int(_param_at(params, flags_index))
     if flags is not None:
         fact["flags"] = flags
+    max_instances = _const_int(_param_at(params, PIPE_MAX_INSTANCES_INDEX.get(normalized)))
+    if max_instances is not None and max_instances <= MAX_INSTANCES:
+        fact["max_instances"] = max_instances
     fact["security"] = _security_posture(bv, params, sd_index)
     object_name, anonymous = _name_fact(bv, params, name_index)
     if object_name:
@@ -374,7 +391,34 @@ def _is_tracked(name: object) -> bool:
     return bool(name) and (reg_api_kind(name) is not None or obj_kind(name) is not None)
 
 
-def _referencing_starts(bv: Any) -> Optional[set]:
+def _poll(
+    index: int,
+    total: int,
+    what: str,
+    progress: Optional[Callable[[str], None]],
+    cancelled: Optional[Callable[[], bool]],
+) -> None:
+    """Every :data:`PROGRESS_EVERY` items: honour a cancellation, then report progress.
+
+    ``what`` names the item (``"function"``, ``"symbol"``, ...).  A cancellation raises
+    :class:`ScanCancelled`.
+    """
+    if index % PROGRESS_EVERY:
+        return
+    if cancelled is not None and cancelled():
+        raise ScanCancelled(f"cancelled after {index} of {total} {what}(s)")
+    if progress is not None:
+        progress(f"{_PROGRESS_VERBS.get(what, 'scanning')} {what} {index + 1} of {total}")
+
+
+_PROGRESS_VERBS = {"function": "scanning", "symbol": "reading", "tracked symbol": "finding references to"}
+
+
+def _referencing_starts(
+    bv: Any,
+    progress: Optional[Callable[[str], None]] = None,
+    cancelled: Optional[Callable[[], bool]] = None,
+) -> Optional[set]:
     """The start addresses of the functions that reference a tracked callee symbol.
 
     Every symbol (import, import-address slot or function, thunks included) whose name is a
@@ -382,14 +426,18 @@ def _referencing_starts(bv: Any) -> Optional[set]:
     code references are collected.  A tracked call resolves its callee from the symbol at
     the call target, so its function always references that symbol.  Returns ``None`` when
     no tracked symbol exists or the symbols or references cannot be read; the caller then
-    walks every function.
+    walks every function.  ``progress`` and ``cancelled`` are served every
+    :data:`PROGRESS_EVERY` symbols and tracked symbols, as in :func:`build_facts`.
     """
+    if cancelled is not None and cancelled():
+        raise ScanCancelled("cancelled before the symbols were read")
     try:
         symbols = list(bv.get_symbols())
     except Exception:
         return None
     targets = set()
-    for symbol in symbols:
+    for index, symbol in enumerate(symbols):
+        _poll(index, len(symbols), "symbol", progress, cancelled)
         names = (getattr(symbol, "short_name", None), getattr(symbol, "name", None))
         address = getattr(symbol, "address", None)
         if isinstance(address, int) and any(_is_tracked(str(name)) for name in names if name):
@@ -397,7 +445,9 @@ def _referencing_starts(bv: Any) -> Optional[set]:
     if not targets:
         return None
     starts = set()
-    for address in sorted(targets):
+    ordered = sorted(targets)
+    for index, address in enumerate(ordered):
+        _poll(index, len(ordered), "tracked symbol", progress, cancelled)
         try:
             references = list(bv.get_code_refs(address))
         except Exception:
@@ -409,10 +459,18 @@ def _referencing_starts(bv: Any) -> Optional[set]:
     return starts
 
 
-def _scan_functions(bv: Any) -> List[Any]:
-    """The functions whose High Level IL the scan walks, in the view's function order."""
+def _scan_functions(
+    bv: Any,
+    progress: Optional[Callable[[str], None]] = None,
+    cancelled: Optional[Callable[[], bool]] = None,
+) -> List[Any]:
+    """The functions whose High Level IL the scan walks, in the view's function order.
+
+    The symbol and code-reference pre-pass reports progress and honours a cancellation
+    (:class:`ScanCancelled`) just like the walk itself.
+    """
     functions = _functions(bv)
-    starts = _referencing_starts(bv)
+    starts = _referencing_starts(bv, progress, cancelled)
     if starts is None:
         return functions
     selected = []
@@ -440,20 +498,17 @@ def build_facts(
     budget runs out before every function is scanned, a ``"truncated"`` list carries a note
     saying how many functions were not fully scanned, so the report prints its counts as
     lower bounds.  ``progress`` receives a status line and ``cancelled`` is polled every
-    :data:`PROGRESS_EVERY` functions; a cancellation raises :class:`ScanCancelled`.
+    :data:`PROGRESS_EVERY` functions, and as often during the symbol and code-reference
+    pre-pass that selects them; a cancellation raises :class:`ScanCancelled`.
     """
     registrations: Dict[int, Dict[str, Any]] = {}
     objects: Dict[int, Dict[str, Any]] = {}
     budget = _NodeBudget(MAX_NODES)
-    functions = _scan_functions(bv)
+    functions = _scan_functions(bv, progress, cancelled)
     total = len(functions)
     unscanned = 0
     for index, func in enumerate(functions):
-        if index % PROGRESS_EVERY == 0:
-            if cancelled is not None and cancelled():
-                raise ScanCancelled(f"cancelled after {index} of {total} function(s)")
-            if progress is not None:
-                progress(f"scanning function {index + 1} of {total}")
+        _poll(index, total, "function", progress, cancelled)
         for node in _call_instructions(func, budget):
             addr = _address(node)
             if addr is None:

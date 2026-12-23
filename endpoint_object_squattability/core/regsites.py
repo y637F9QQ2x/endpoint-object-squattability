@@ -2,8 +2,9 @@
 
 This module reads the ``registrations`` surface: the ``RpcEpRegister`` /
 ``RpcEpRegisterNoReplace`` endpoint-mapper registrations and the
-``RpcServerUseProtseqEp`` (fixed-endpoint) versus ``RpcServerUseProtseq`` /
-``RpcServerUseAllProtseqs`` (dynamic-endpoint) protocol-sequence calls.  It parses the
+``RpcServerUseProtseqEp`` / ``RpcServerUseProtseqIf`` / ``RpcServerUseAllProtseqsIf``
+(fixed-endpoint) versus ``RpcServerUseProtseq`` / ``RpcServerUseAllProtseqs``
+(dynamic-endpoint) protocol-sequence calls.  It parses the
 caller-supplied facts into :class:`~.model.RegSite` values and classifies each
 endpoint-mapper registration for the ``EPM-dynamic-first-writer`` posture, correlating the
 registration with the binary-wide protocol-sequence inventory (the cross-component signal
@@ -55,7 +56,8 @@ REG_EP_NOREPLACE_NAMES = frozenset(
     }
 )
 #: Fixed-endpoint protocol-sequence calls: the ``Ep`` forms take an explicit endpoint, and
-#: the ``If`` forms use the endpoints in the interface specification (the IDL ``endpoint``
+#: the ``If`` forms (``RpcServerUseProtseqIf`` and ``RpcServerUseAllProtseqsIf``, each also
+#: as ``Ex``) use the endpoints in the interface specification (the IDL ``endpoint``
 #: attribute), which are fixed as well.
 REG_USE_PROTSEQ_EP_NAMES = frozenset(
     {
@@ -71,6 +73,8 @@ REG_USE_PROTSEQ_EP_NAMES = frozenset(
         "rpcserveruseprotseqifex",
         "rpcserveruseprotseqifexa",
         "rpcserveruseprotseqifexw",
+        "rpcserveruseallprotseqsif",
+        "rpcserveruseallprotseqsifex",
     }
 )
 REG_USE_PROTSEQ_NAMES = frozenset(
@@ -83,14 +87,12 @@ REG_USE_PROTSEQ_NAMES = frozenset(
         "rpcserveruseprotseqexw",
     }
 )
+#: Dynamic-endpoint calls that bind every protocol sequence.  They take no string operand,
+#: so rpcrt4.dll exports them without an ``A``/``W`` suffix.
 REG_USE_ALL_NAMES = frozenset(
     {
         "rpcserveruseallprotseqs",
-        "rpcserveruseallprotseqsa",
-        "rpcserveruseallprotseqsw",
         "rpcserveruseallprotseqsex",
-        "rpcserveruseallprotseqsif",
-        "rpcserveruseallprotseqsifex",
     }
 )
 

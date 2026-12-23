@@ -230,3 +230,19 @@ def test_interface_spec_protseq_is_a_fixed_witness():
         ]
     )
     assert (fixed, dynamic) == (1, 0) and rows == []
+
+
+@pytest.mark.parametrize("api", ["RpcServerUseAllProtseqsIf", "RpcServerUseAllProtseqsIfEx"])
+def test_all_protseqs_interface_spec_is_a_fixed_witness(api):
+    """RpcServerUseAllProtseqsIf* binds the interface-specification endpoints, which are fixed,
+    so pairing it with RpcEpRegister yields no EPM dynamic first-writer row."""
+    assert reg_api_kind(api) == "use_protseq_ep"
+    rows, fixed, dynamic = _classify([{"api": api, "addr": 0x8}, {"api": "RpcEpRegisterW", "addr": 0x10}])
+    assert (fixed, dynamic) == (1, 0) and rows == []
+
+
+def test_all_protseqs_has_no_ansi_or_unicode_spelling():
+    """RpcServerUseAllProtseqs(Ex) take no string, so rpcrt4.dll has no A/W export of them."""
+    assert reg_api_kind("RpcServerUseAllProtseqsEx") == "use_all_protseqs"
+    assert reg_api_kind("RpcServerUseAllProtseqsA") is None
+    assert reg_api_kind("RpcServerUseAllProtseqsW") is None

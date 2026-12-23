@@ -27,6 +27,7 @@ __all__ = (
     "EP_UNKNOWN",
     "MAX_ADDRESS",
     "MAX_FLAGS",
+    "MAX_INSTANCES",
     "MAX_LABEL",
     "MAX_MESSAGE",
     "MAX_NAME",
@@ -144,6 +145,8 @@ MAX_ADDRESS = (1 << 64) - 1
 """Addresses are 64-bit unsigned."""
 MAX_FLAGS = (1 << 64) - 1
 """Creation-flag operands are at most 64-bit unsigned."""
+MAX_INSTANCES = (1 << 32) - 1
+"""A pipe's ``nMaxInstances`` operand is a DWORD."""
 MAX_SITES = 1 << 16
 """Most sites read from one binary per surface; beyond this the report says 'at least N'."""
 MAX_ROWS = 1 << 16
@@ -325,7 +328,8 @@ class ObjSite:
     resolved.  ``security`` is the security-descriptor posture (:data:`SD_POSTURES`).
     ``name`` is the resolved object name when known.  ``anonymous`` is ``True`` when the
     object is definitely unnamed (and so not squattable), ``False`` when it is definitely
-    named, and ``None`` when it is unknown.
+    named, and ``None`` when it is unknown.  ``max_instances`` is the resolved
+    ``nMaxInstances`` operand of a named pipe, or ``None`` when it could not be resolved.
     """
 
     api: str
@@ -335,6 +339,7 @@ class ObjSite:
     security: str = SD_UNKNOWN
     name: str = ""
     anonymous: Optional[bool] = None
+    max_instances: Optional[int] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "api", _check_text(self.api, "api", MAX_LABEL))
@@ -350,6 +355,9 @@ class ObjSite:
             raise ValueError(f"security must be one of {', '.join(SD_POSTURES)}")
         object.__setattr__(self, "name", _check_text(self.name, "name", MAX_NAME))
         _check_optional_bool(self.anonymous, "anonymous")
+        if self.max_instances is not None:
+            if not is_int(self.max_instances) or not 0 <= self.max_instances <= MAX_INSTANCES:
+                raise ValueError(f"max_instances must be None or an integer from 0 to {MAX_INSTANCES}")
 
 
 # --------------------------------------------------------------------------- the squattability row

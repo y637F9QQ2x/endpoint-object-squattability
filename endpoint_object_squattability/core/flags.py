@@ -52,6 +52,13 @@ NS_UNKNOWN = "unknown"
 #: the object root, both reachable across sessions.
 NS_SHARED_KINDS = frozenset({OBJ_PIPE, OBJ_PORT})
 
+#: Device-namespace name prefixes (after the leading backslashes are stripped and the name is
+#: lowercased).  A mailslot (``\\.\mailslot\...`` or ``\Device\Mailslot\...``), a pipe
+#: (``\\.\pipe\...`` or ``\Device\NamedPipe\...``) and anything under ``\GLOBAL??`` live in
+#: one machine-wide namespace, not in a session's BaseNamedObjects.  ``\??\`` is left out:
+#: it resolves through the caller's logon-session DosDevices directory first.
+_DEVICE_PREFIXES = (".\\mailslot\\", ".\\pipe\\", "device\\mailslot\\", "device\\namedpipe\\", "global??\\")
+
 
 def has_first_pipe_instance(flags: Optional[int]) -> Optional[bool]:
     """Whether FILE_FLAG_FIRST_PIPE_INSTANCE is set in ``flags``.
@@ -97,7 +104,8 @@ def namespace_of(name: str) -> str:
     """Classify an object name into its namespace by its prefix.
 
     ``Global\\`` is :data:`NS_GLOBAL`; ``Local\\`` and ``Session\\`` are :data:`NS_LOCAL`;
-    a fully qualified object-manager path under ``\\BaseNamedObjects`` is global; any other
+    a fully qualified object-manager path under ``\\BaseNamedObjects`` is global, and so is a
+    device-namespace name (a mailslot or pipe path, or one under ``\\GLOBAL??``); any other
     non-empty name is the caller's own session namespace; an empty name is
     :data:`NS_UNKNOWN`.  Matching is case-insensitive and accepts both slash directions.
     """
@@ -110,5 +118,7 @@ def namespace_of(name: str) -> str:
     if lowered.startswith(("local\\", "session\\")):
         return NS_LOCAL
     if lowered.startswith("basenamedobjects\\"):
+        return NS_GLOBAL
+    if lowered.startswith(_DEVICE_PREFIXES):
         return NS_GLOBAL
     return NS_SESSION

@@ -243,12 +243,36 @@ def _addr(value: Optional[int]) -> str:
     return f"{value:#x}" if value is not None else "-"
 
 
+def _escape_unprintable(text: str) -> str:
+    """``text`` with every non-printable character shown as a ``\\x``/``\\u``/``\\U`` escape.
+
+    Control characters (ESC and the other C0/C1 codes), line and paragraph separators,
+    format characters and unassigned code points can rewrite a terminal or split a log
+    line, so a name taken from the binary is never written raw.
+    """
+    if text.isprintable():
+        return text
+    parts = []
+    for ch in text:
+        if ch.isprintable():
+            parts.append(ch)
+            continue
+        code = ord(ch)
+        if code <= 0xFF:
+            parts.append(f"\\x{code:02x}")
+        elif code <= 0xFFFF:
+            parts.append(f"\\u{code:04x}")
+        else:
+            parts.append(f"\\U{code:08x}")
+    return "".join(parts)
+
+
 def _site(value: Optional[int], functions: Optional[Mapping[int, str]]) -> str:
     """A row address, followed by its containing function name when the caller supplied one.
 
     The name is display-only: it is never part of a row or the JSON summary.  A name that
-    is not a single line is ignored, and a long one is shortened to :data:`MAX_LABEL`
-    characters.
+    is not a single line is ignored; any other non-printable character is shown escaped,
+    and a long name is shortened to :data:`MAX_LABEL` characters.
     """
     text = _addr(value)
     if value is None or not functions:
@@ -256,14 +280,26 @@ def _site(value: Optional[int], functions: Optional[Mapping[int, str]]) -> str:
     name = functions.get(value)
     if not isinstance(name, str) or not name or any(ch in name for ch in "\x00\r\n"):
         return text
+    name = _escape_unprintable(name)
     if len(name) > MAX_LABEL:
         name = name[: MAX_LABEL - 3] + "..."
     return f"{text} in {name}"
 
 
 def _cell(text: str) -> str:
-    """Escape a value for a Markdown table cell so a pipe cannot split the row."""
-    return text.replace("\\", "\\\\").replace("|", "\\|")
+    """Escape a value for a Markdown table cell.
+
+    A pipe cannot split the row, and ``<``, ``>`` and a backtick are backslash-escaped so a
+    Markdown or HTML renderer shows a name such as ``<int>`` as text instead of reading it
+    as a tag or a code span.
+    """
+    return (
+        text.replace("\\", "\\\\")
+        .replace("|", "\\|")
+        .replace("<", "\\<")
+        .replace(">", "\\>")
+        .replace("`", "\\`")
+    )
 
 
 def _count(value: int, lower_bound: bool) -> str:
