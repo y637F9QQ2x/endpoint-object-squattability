@@ -57,7 +57,7 @@ def test_normalize_callee_reduces_decoration():
 
 
 def test_normalize_callee_is_linear_on_thunk_prefixes():
-    """A pathological imp_ prefix run must not drive super-linear work (finding 4)."""
+    """A pathological imp_ prefix run must not drive super-linear work."""
     big = "imp_" * 400_000
     assert normalize_callee(big) == ""
     assert normalize_callee(big + "createeventw") == "createeventw"
@@ -82,7 +82,7 @@ def test_render_name_caps_long_values_under_the_message_limit():
 def test_work_budget():
     budget = WorkBudget(2)
     assert budget.spend() is True
-    assert budget.spend() is True  # a budget of N permits exactly N operations (A-A7)
+    assert budget.spend() is True  # a budget of N permits exactly N operations
     assert budget.exhausted is False and budget.remaining == 0
     assert budget.spend() is False
     assert budget.exhausted is True
@@ -190,7 +190,7 @@ def test_constants_are_disjoint_and_ordered():
     ],
 )
 def test_normalize_callee_strips_stdcall_and_fastcall_decoration(label, expected):
-    """An x86 '@<bytes>' suffix is removed, not kept as the identifier (A-A3)."""
+    """An x86 '@<bytes>' suffix is removed, not kept as the identifier."""
     assert model.normalize_callee(label) == expected
 
 
@@ -205,7 +205,7 @@ def test_decorated_x86_names_are_classified():
 
 
 def test_work_budget_permits_exactly_n_operations():
-    """WorkBudget(N) runs N unit operations, not N - 1 (A-A7)."""
+    """WorkBudget(N) runs N unit operations, not N - 1."""
     for limit in (1, 2, 7):
         budget = WorkBudget(limit)
         assert [budget.spend() for _ in range(limit + 2)] == [True] * limit + [False, False]

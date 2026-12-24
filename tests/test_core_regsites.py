@@ -127,7 +127,7 @@ def test_budget_exhaustion_stops_early():
 
 @pytest.mark.parametrize("endpoint", ["\x01" * 1024, "\U0001f600" * 1024])
 def test_long_control_char_endpoint_classifies_without_overflowing_the_message(endpoint):
-    """An escape-heavy endpoint must classify, not raise a bare ValueError (finding 2)."""
+    """An escape-heavy endpoint must classify, not raise a bare ValueError."""
     from endpoint_object_squattability.core.model import MAX_MESSAGE
 
     rows, _, _ = _classify(
@@ -138,7 +138,7 @@ def test_long_control_char_endpoint_classifies_without_overflowing_the_message(e
 
 
 def test_truncated_inventory_does_not_infer_a_dynamic_endpoint():
-    """A partial protseq inventory leaves the posture unknown, never a false 'dynamic' row (A-A5)."""
+    """A partial protseq inventory leaves the posture unknown, never a false 'dynamic' row."""
     sites, _ = parse_registrations(
         [{"api": "RpcServerUseProtseqW", "addr": 0x8}, {"api": "RpcEpRegister", "addr": 0x10}]
     )
@@ -151,7 +151,7 @@ def test_truncated_inventory_does_not_infer_a_dynamic_endpoint():
 
 
 def test_truncated_inventory_does_not_infer_a_fixed_endpoint():
-    """Only fixed witnesses in the kept prefix: a dynamic one may lie past the cap (A-A5)."""
+    """Only fixed witnesses in the kept prefix: a dynamic one may lie past the cap."""
     sites, _ = parse_registrations(
         [{"api": "RpcServerUseProtseqEpW", "addr": 0x8}, {"api": "RpcEpRegister", "addr": 0x10}]
     )
@@ -161,7 +161,7 @@ def test_truncated_inventory_does_not_infer_a_fixed_endpoint():
 
 
 def test_analyze_treats_a_capped_registration_list_as_ambiguous(monkeypatch):
-    """The fixed-endpoint witness past MAX_SITES must not turn the kept prefix into 'dynamic' (A-A5)."""
+    """The fixed-endpoint witness past MAX_SITES must not turn the kept prefix into 'dynamic'."""
     from endpoint_object_squattability.core import regsites as regsites_mod
     from endpoint_object_squattability.core.report import analyze
 
@@ -179,7 +179,7 @@ def test_analyze_treats_a_capped_registration_list_as_ambiguous(monkeypatch):
     assert row.severity == "low" and "no RpcServerUseProtseqEp" not in row.message
 
 
-# --------------------------------------------------------------------------- real export names
+# Real export names
 
 
 @pytest.mark.parametrize(

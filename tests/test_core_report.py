@@ -172,7 +172,7 @@ def test_collector_displaces_weaker_rows():
 
 
 def test_counts_print_at_least_when_sites_were_capped(monkeypatch):
-    """A capped surface prints its counts as 'at least N' in every rendering (A-A4)."""
+    """A capped surface prints its counts as 'at least N' in every rendering."""
     monkeypatch.setattr(regsites, "MAX_SITES", 1)
     monkeypatch.setattr(objsites, "MAX_SITES", 1)
     report = analyze(
@@ -204,7 +204,7 @@ def test_counts_are_exact_when_nothing_was_truncated():
 
 
 def test_budget_stop_marks_endpoint_counts_and_reports_the_classified_count():
-    """A budget that stops the witness count makes the protseq counts lower bounds (A-A4)."""
+    """A budget that stops the witness count makes the protseq counts lower bounds."""
     report = analyze(_FACTS, budget=WorkBudget(1))
     assert report.endpoints_lower_bound is True
     assert report.registrations_lower_bound is False  # every site was parsed
@@ -219,12 +219,12 @@ def test_budget_note_counts_the_sites_classified_before_it_ran_out():
     (note,) = [n for n in report.truncated if "work budget reached" in n]
     assert "after classifying 3 of 4 site(s) (2 of 2 registration, 1 of 2 object)" in note
     assert report.endpoints_lower_bound is False
-    # an exact budget is not exhausted (A-A7)
+    # an exact budget is not exhausted
     assert analyze(_FACTS, budget=WorkBudget(6)).complete is True
 
 
 def test_clean_but_truncated_report_is_not_complete(monkeypatch):
-    """No rows in a truncated map is not an all-clear (A-A6)."""
+    """No rows in a truncated map is not an all-clear."""
     monkeypatch.setattr(regsites, "MAX_SITES", 1)
     report = analyze(
         {"registrations": [{"api": "RpcServerUseProtseqEpW", "addr": 0x8}, {"api": "RpcEpRegister", "addr": 0x9}]}
@@ -239,7 +239,7 @@ def test_clean_but_truncated_report_is_not_complete(monkeypatch):
 
 
 def test_gatherer_truncation_notes_make_every_count_a_lower_bound():
-    """The fact gatherer's own notes (B-B3) reach the report and mark the counts."""
+    """The fact gatherer's own notes reach the report and mark the counts."""
     raw = dict(_FACTS)
     raw["truncated"] = ["node budget reached; 3 of 9 function(s) were not fully scanned"]
     report = analyze(raw)
@@ -275,7 +275,7 @@ def test_capped_analysis_wall_clock_is_opt_in():
         assert elapsed < 10.0, elapsed
 
 
-# --------------------------------------------------------------------------- containing function names
+# Containing function names
 
 
 def test_function_names_are_shown_in_both_renderings():
@@ -308,7 +308,7 @@ def test_bad_or_long_function_names_are_guarded():
     assert report_mod._site(0x10, {0x10: 5}) == "0x10"
 
 
-# --------------------------------------------------------------------------- display sanitizing
+# Display sanitizing
 
 
 def test_function_names_have_non_printable_characters_escaped():

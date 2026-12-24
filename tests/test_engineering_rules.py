@@ -257,8 +257,7 @@ def test_modules_with_code_postpone_annotations(path):
 
 
 #: Directories that never hold shipped files; excluded so a virtualenv or build tree created
-#: by the documented ``uv run`` verify commands cannot make a walk-based check fire on a
-#: non-shipped file.
+#: in the checkout cannot make a walk-based check fire on a non-shipped file.
 _NON_SHIPPED_DIRS = ("__pycache__", ".pytest_cache", ".git", ".venv", "venv", ".tox", "node_modules")
 
 

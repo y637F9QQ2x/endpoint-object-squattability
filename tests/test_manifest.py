@@ -218,7 +218,7 @@ def test_no_personal_paths_in_shipped_files():
 
 
 def test_prior_art_credits_rpc_racer_to_its_upstream_author():
-    """RPC-Racer and the SafeBreach research are credited to their actual author (D-D3)."""
+    """RPC-Racer and the SafeBreach research are credited to their actual author."""
     with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as handle:
         readme = handle.read()
     prior_art = readme.split("\n## Prior art\n", 1)[1].split("\n## ", 1)[0]
@@ -228,7 +228,7 @@ def test_prior_art_credits_rpc_racer_to_its_upstream_author():
 
 
 def test_readme_names_no_internal_tooling():
-    """The public README does not point at unpublished internal tooling (D-D4)."""
+    """The public README does not point at unpublished internal tooling."""
     with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as handle:
         readme = handle.read()
     assert "research project" not in readme and "value-set verbs" not in readme

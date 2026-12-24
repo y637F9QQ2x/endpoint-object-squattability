@@ -112,7 +112,7 @@ def test_unclassified_calls_are_clean():
 
 
 def test_command_runs_the_scan_in_a_cancellable_background_task():
-    """The menu command starts a BackgroundTaskThread with progress, not an inline scan (B-B2)."""
+    """The menu command starts a BackgroundTaskThread with progress, not an inline scan."""
     plugin.register()
     bn.UI_ENABLED = True
     command = bn.PluginCommand.find("Endpoint Object Squattability\\Map Squattability")
@@ -156,7 +156,7 @@ def test_failed_background_scan_is_logged(monkeypatch):
 
 
 def test_report_off_logs_the_whole_map():
-    """With Show Report off the map itself, not only a summary, goes to the log (D-D2)."""
+    """With Show Report off the map itself, not only a summary, goes to the log."""
     plugin.register()
     bn.Settings.values["endpoint_object_squattability.showReport"] = False
     view, _ = _view_with_issues()
@@ -165,7 +165,7 @@ def test_report_off_logs_the_whole_map():
 
 
 def test_ui_report_is_also_logged():
-    """In the UI the Markdown report is shown and the map is written to the log (D-D1)."""
+    """In the UI the Markdown report is shown and the map is written to the log."""
     plugin.register()
     bn.UI_ENABLED = True
     view, _ = _view_with_issues()
@@ -175,7 +175,7 @@ def test_ui_report_is_also_logged():
 
 
 def test_node_budget_truncation_is_logged_as_warning(monkeypatch):
-    """The adapter's node-cap truncation reaches the warn log and the report (B-B3)."""
+    """The adapter's node-cap truncation reaches the warn log and the report."""
     plugin.register()
     monkeypatch.setattr(adapter, "MAX_NODES", 2)
     view, _ = _view_with_issues()

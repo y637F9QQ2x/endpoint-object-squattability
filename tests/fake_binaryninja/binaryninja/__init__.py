@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 FAKE = True
 __version__ = "6.0.0-fake"
 
-# --------------------------------------------------------------------------- logging
+# Logging
 
 LOG: List[Tuple[str, str, str]] = []
 
@@ -46,7 +46,7 @@ def logs(level: str, needle: str = "") -> List[str]:
     return [text for lvl, text, _logger in LOG if lvl == level and needle in text]
 
 
-# --------------------------------------------------------------------------- enums
+# Enums
 
 
 class HighLevelILOperation(enum.IntEnum):
@@ -107,7 +107,7 @@ class SettingsScope(enum.IntFlag):
     SettingsResourceScope = 16
 
 
-# --------------------------------------------------------------------------- environment
+# Environment
 
 UI_ENABLED = False
 
@@ -116,7 +116,7 @@ def core_ui_enabled() -> bool:
     return UI_ENABLED
 
 
-# --------------------------------------------------------------------------- settings
+# Settings
 
 _SETTING_TYPES = {"array": list, "boolean": bool, "number": (int, float), "string": str, "object": dict}
 _ALLOWED_PROPERTIES = {
@@ -205,7 +205,7 @@ class Settings:
         cls.fail_reads = False
 
 
-# --------------------------------------------------------------------------- plugin commands
+# Plugin commands
 
 
 @dataclass
@@ -258,7 +258,7 @@ class PluginCommand:
         cls.registered = []
 
 
-# --------------------------------------------------------------------------- interaction
+# Interaction
 
 MESSAGES: List[Tuple[str, str, Any, Any]] = []
 
@@ -269,7 +269,7 @@ def show_message_box(title: str, text: str, buttons: Any = MessageBoxButtonSet.O
     return MessageBoxButtonResult.OKButton
 
 
-# --------------------------------------------------------------------------- symbols and variables
+# Symbols and variables
 
 
 class Symbol:
@@ -287,7 +287,7 @@ class Variable:
         self.name = name
 
 
-# --------------------------------------------------------------------------- High Level IL
+# High Level IL
 
 
 class HighLevelILInstruction:
@@ -551,7 +551,7 @@ def _statements(node: Any):
             yield from _statements(item)
 
 
-# --------------------------------------------------------------------------- background tasks
+# Background tasks
 
 
 class BackgroundTask:
@@ -604,7 +604,7 @@ def execute_on_main_thread(func: Callable[[], Any]) -> Any:
     return None
 
 
-# --------------------------------------------------------------------------- functions and views
+# Functions and views
 
 
 class Function:
@@ -732,7 +732,7 @@ class BinaryView:
         self.reports.append((title, contents, plaintext))
 
 
-# --------------------------------------------------------------------------- test helpers
+# Test helpers
 
 
 def _reset() -> None:

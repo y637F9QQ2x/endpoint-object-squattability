@@ -145,7 +145,7 @@ def test_budget_exhaustion_stops_early():
 
 @pytest.mark.parametrize("name", ["\x01" * 1024, "\U0001f600" * 1024, "\x7f\x80" * 512])
 def test_long_control_char_name_classifies_without_overflowing_the_message(name):
-    """A valid but escape-heavy name must classify, not raise a bare ValueError (finding 1)."""
+    """A valid but escape-heavy name must classify, not raise a bare ValueError."""
     from endpoint_object_squattability.core.model import MAX_MESSAGE
 
     rows = _classify([{"api": "CreateFileMappingW", "addr": 0x1000, "security": SD_NULL, "name": name}])
@@ -157,7 +157,7 @@ def test_long_control_char_name_classifies_without_overflowing_the_message(name)
 
 
 def test_bounded_truncation_reports_full_count_for_a_tuple(monkeypatch):
-    """The cap slices rather than copying the whole sequence, and still reports 'at least N' (finding 5)."""
+    """The cap slices rather than copying the whole sequence, and still reports 'at least N'."""
     monkeypatch.setattr(objsites, "MAX_SITES", 2)
     raw = tuple({"api": "CreateEventW", "addr": a} for a in range(5))
     sites, note = parse_objects(raw)
@@ -166,7 +166,7 @@ def test_bounded_truncation_reports_full_count_for_a_tuple(monkeypatch):
 
 
 def test_oversized_api_is_rejected_quickly_as_parse_error():
-    """A pathological imp_ callee must be rejected as ParseError, not drive a quadratic hang (finding 4)."""
+    """A pathological imp_ callee must be rejected as ParseError, not drive a quadratic hang."""
     with pytest.raises(ParseError):
         parse_objects([{"api": "imp_" * 400_000, "addr": 0}])
     # A long but tracked-prefix string with no 'kind' is still bounded before obj_kind runs.
@@ -174,7 +174,7 @@ def test_oversized_api_is_rejected_quickly_as_parse_error():
         parse_objects([{"api": "x" * (256 + 1), "addr": 0}])
 
 
-# --------------------------------------------------------------------------- additional creation calls
+# Additional creation calls
 
 
 @pytest.mark.parametrize(
@@ -246,7 +246,7 @@ def test_mailslot_with_null_sd_reports_and_unknown_sd_stays_quiet():
     assert len(rows) == 1 and rows[0].addr == 0x10 and rows[0].severity == "medium"
 
 
-# --------------------------------------------------------------------------- pipe instance correlation
+# Pipe instance correlation
 
 _PIPE = "\\\\.\\pipe\\srv"
 
@@ -320,7 +320,7 @@ def test_an_anonymous_guarded_site_does_not_vouch_for_others():
     assert row.addr == 0x20 and row.severity == "high"
 
 
-# --------------------------------------------------------------------------- permissive pipe DACL
+# Permissive pipe DACL
 
 
 def test_permissive_pipe_dacl_reports_instance_squatting_even_when_guarded():
@@ -356,7 +356,7 @@ def test_anonymous_permissive_pipe_is_skipped():
     assert rows == []
 
 
-# --------------------------------------------------------------------------- review fixes
+# Mailslot namespace and pipe instance counts
 
 
 def test_mailslot_row_names_the_global_namespace():

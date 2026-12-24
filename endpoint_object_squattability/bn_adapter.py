@@ -13,9 +13,9 @@ is left unresolved (``None`` flags, ``unknown`` security) so the core reports a 
 review row.  A constant ``SECURITY_ATTRIBUTES`` pointer is followed into the view to read
 its ``lpSecurityDescriptor`` field.  Only the functions that reference a tracked callee
 (found through the symbols and their code references) have their High Level IL walked;
-when no tracked symbol exists the whole view is walked.  An analysis orchestrator that
-runs the research project's backward-slice and value-set verbs supplies the same facts
-with richer resolution.
+when no tracked symbol exists the whole view is walked.  A caller that resolves the
+operands with its own dataflow analysis (for example a backward slice or a value-set
+analysis) can pass the same facts with more operands resolved.
 """
 
 from __future__ import annotations

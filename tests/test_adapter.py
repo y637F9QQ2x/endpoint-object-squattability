@@ -85,7 +85,7 @@ def test_build_facts_security_null_present_unknown():
 
 
 def test_build_facts_semaphore_ex_name_operand_index():
-    """CreateSemaphoreEx(W) carries the name at param 3, after the two counts (finding 9).
+    """CreateSemaphoreEx(W) carries the name at param 3, after the two counts.
 
     Reading it at param 1 would misread the (zero) initial-count as a NULL name and wrongly
     mark the semaphore anonymous, suppressing the finding.
@@ -149,7 +149,7 @@ def _var(index=0):
 
 
 def test_fake_instructions_are_statement_level_like_the_real_api():
-    """The fake must not flatten sub-expressions, or nested calls would pass by accident (B-B1)."""
+    """The fake must not flatten sub-expressions, or nested calls would pass by accident."""
     view = bn.BinaryView()
     call = _call(view, "CreateEventW", 0x10, 0x900)
     init = bn.HighLevelILVarInit(_var(), call, address=0x10)
@@ -159,7 +159,7 @@ def test_fake_instructions_are_statement_level_like_the_real_api():
 
 def test_build_facts_finds_assigned_conditional_and_nested_calls():
     """Calls that are an initializer, an assignment source, an if condition or another call's
-    argument are all mapped (B-B1)."""
+    argument are all mapped."""
     view = bn.BinaryView()
     pipe_params = [_const(3) for _ in range(8)]
     pipe_params[0] = _ptr(0x5000)
@@ -186,7 +186,7 @@ def test_build_facts_finds_assigned_conditional_and_nested_calls():
 
 
 def test_node_budget_exhaustion_is_reported_not_silent(monkeypatch):
-    """Functions left unscanned by the node cap produce a truncation note (B-B3)."""
+    """Functions left unscanned by the node cap produce a truncation note."""
     monkeypatch.setattr(adapter, "MAX_NODES", 4)
     view = bn.BinaryView()
     for index in range(3):
@@ -216,7 +216,7 @@ def test_build_facts_reports_progress_and_honours_cancellation():
 
 
 def test_show_report_logs_and_shows_with_ui_on_the_main_thread():
-    """The map is written to the log in the UI too (D-D1); the report goes via the main thread (B-B2)."""
+    """The map is written to the log in the UI too; the report goes via the main thread."""
     bn.UI_ENABLED = True
     view = bn.BinaryView()
     adapter.show_report(view, "T", "# md", "plain")
@@ -225,7 +225,7 @@ def test_show_report_logs_and_shows_with_ui_on_the_main_thread():
     assert bn.MAIN_THREAD_CALLS
 
 
-# --------------------------------------------------------------------------- additional layouts
+# Additional layouts
 
 
 def _sa(descriptor, size=8):
@@ -267,7 +267,7 @@ def test_layout_table_covers_every_a_and_w_twin_it_lists():
         assert name in adapter.OBJECT_PARAM_LAYOUT
 
 
-# --------------------------------------------------------------------------- SECURITY_ATTRIBUTES resolution
+# SECURITY_ATTRIBUTES resolution
 
 
 def _event_with_sa(view, sa_addr, site=0x30, target=0x903):
@@ -369,7 +369,7 @@ def test_sa_read_honours_a_big_endian_view():
     assert adapter._attributes_posture(_OddView(data=little, writable=False), 0) == SD_PRESENT
 
 
-# --------------------------------------------------------------------------- native ObjectAttributes
+# Native ObjectAttributes
 
 
 def test_native_call_with_null_object_attributes_is_anonymous():
@@ -401,7 +401,7 @@ def test_native_object_attributes_index_table():
     assert "alpccreateport" not in adapter.NATIVE_OA_INDEX
 
 
-# --------------------------------------------------------------------------- reference-driven scan
+# Reference-driven scan
 
 
 def _mixed_view():
@@ -491,7 +491,7 @@ def test_a_function_whose_start_cannot_be_read_is_kept(monkeypatch):
 
 
 
-# --------------------------------------------------------------------------- containing function names
+# Containing function names
 
 
 def test_site_functions_names_the_containing_function():
@@ -508,7 +508,7 @@ def test_site_functions_tolerates_a_failing_lookup():
     assert adapter.site_functions(_Broken(), [0x10]) == {}
 
 
-# --------------------------------------------------------------------------- review fixes
+# Cancellation, progress and SECURITY_ATTRIBUTES edge cases
 
 
 def _tracked_view(count):

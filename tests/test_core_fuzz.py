@@ -28,7 +28,7 @@ _REG_APIS = (
 )
 _OBJ_APIS = ("CreateNamedPipeW", "CreateEventW", "NtAlpcCreatePort", "CreateMutexW", "CreateFileMappingW", "weird")
 #: Includes escape-heavy and maximal-length names: repr expansion of these must never push a
-#: row message past MAX_MESSAGE (finding 1), so valid facts still always analyze.
+#: row message past MAX_MESSAGE, so valid facts still always analyze.
 _NAMES = (
     "Global\\X",
     "Local\\Y",
@@ -40,7 +40,7 @@ _NAMES = (
     "\U0001f600" * 1024,
     "\x7f\x80\x9f" * 300,
 )
-#: Resolved endpoints, including an escape-heavy maximal value (finding 2).
+#: Resolved endpoints, including an escape-heavy maximal value.
 _ENDPOINTS = ("", "ncacn_ip_tcp", "\\pipe\\srv", "\x01" * 1024, "\U0001f600" * 1024)
 _JUNK = (None, 0, 1, -1, True, "x", 2.5, [], {}, (1 << 64), [1, 2], {"api": "x"})
 
@@ -160,12 +160,12 @@ def test_fuzz_object_parser_only_parse_error():
     assert rejected > 100
 
 
-#: Non-str dictionary keys (A-A1): rendering them must never raise TypeError.
+#: Non-str dictionary keys: rendering them must never raise TypeError.
 _ODD_KEYS = (5, -1, (1, 2), None, 2.5, frozenset({1}), b"k", True)
 
 
 def test_fuzz_non_str_keys_raise_only_parse_error():
-    """Int, tuple, None and mixed keys at the top level and in a site raise only ParseError (A-A1)."""
+    """Int, tuple, None and mixed keys at the top level and in a site raise only ParseError."""
     r = random.Random(SEED + 4)
     rejected = 0
     for _ in range(ITERATIONS):
@@ -200,7 +200,7 @@ def _nested(depth: int) -> list:
 
 
 def test_non_str_object_api_is_rejected_before_normalization():
-    """A non-str api never reaches str(): no bare ValueError, RecursionError or huge repr (A-A2)."""
+    """A non-str api never reaches str(): no bare ValueError, RecursionError or huge repr."""
     huge_int = 10 ** 5000  # str() of this raises ValueError past the int-to-str limit
     deep = _nested(100_000)  # repr of this raises RecursionError
     wide = [0] * 2_000_000  # repr of this is a multi-megabyte string
