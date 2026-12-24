@@ -1,10 +1,9 @@
 # Endpoint And Named-Object Squattability Map
 
 A Binary Ninja helper that maps first-writer squattability across a compiled Windows
-binary's two shared-namespace surfaces at once: the RPC endpoint-mapper registrations and
-the named-object creation sites. It answers one question a generic slicer does not: in this
-binary, which registrations and named objects can a lower-privileged process pre-create or
-win by registering first?
+binary's two shared-namespace surfaces: the RPC endpoint-mapper registrations and the
+named-object creation sites. It lists the registrations and named objects in the binary
+that a lower-privileged process can pre-create, or win by registering first.
 
 Each tracked site is classified into one of three categories:
 
@@ -19,19 +18,20 @@ Each tracked site is classified into one of three categories:
   site creates the same resolved pipe name with the flag, the unflagged site is a later
   instance of a guarded pipe and is reported as a low-severity review row naming the guarded
   site.
-- `port/object-without-SD`: an ALPC port or named event, section, mutex, semaphore or timer
-  is created with a NULL or permissive security descriptor in a shared namespace, so a
-  lower-privileged process can open or pre-create the name (CWE-668). A named pipe given an
-  explicit NULL DACL is reported here too: that DACL grants `FILE_CREATE_PIPE_INSTANCE` to
-  everyone, so another process can add its own instance even when
-  `FILE_FLAG_FIRST_PIPE_INSTANCE` is set.
+- `port/object-without-SD`: an ALPC port or named event, section, mutex, semaphore, timer or
+  job object is created with a NULL or permissive security descriptor in a shared
+  namespace, so a lower-privileged process can open or pre-create the name (CWE-668). A
+  named pipe given an explicit NULL DACL is reported here too: that DACL grants
+  `FILE_CREATE_PIPE_INSTANCE` to everyone, so another process can add its own instance
+  even when `FILE_FLAG_FIRST_PIPE_INSTANCE` is set.
 
-The analysis core is pure Python. It consumes facts the caller gathers from Binary Ninja
+The analysis core is pure Python. It takes the facts a caller gathers from Binary Ninja
 (the endpoint-registration and protocol-sequence call sites, and the named-object creation
-sites, each with the creation-flag and security-descriptor operands resolved by a backward
-slice or value-set) and produces one squattability map. The core never reads bytes, so it
-runs both inside Binary Ninja and through an analysis orchestrator that supplies the same
-facts.
+sites, each with whatever creation-flag and security-descriptor operands the caller could
+resolve; the plugin's own command reads constants at the call site, see Limitations) and
+produces one squattability map. The core never reads bytes, so a caller outside Binary
+Ninja can run it on the same facts passed as a dict
+(`{"registrations": [...], "objects": [...]}`).
 
 ## Installation
 
@@ -48,8 +48,10 @@ and shows the squattability map as a Markdown report grouped by category, most s
 first. Each row names the function that contains the site. The report is also written to
 the log.
 
-A binary with no squattable site reports no rows. When the input is larger than the
-analysis caps, the report notes `at least N` rather than dropping data silently.
+A binary with no squattable site reports no rows. Each surface is read up to 65,536 sites,
+and the map keeps at most 65,536 rows, dropping the least severe first (`MAX_SITES` and
+`MAX_ROWS` in `core/model.py`). When a cap is reached, or a scan budget stops the analysis
+early, the report prints its counts as `at least N`.
 
 ## Settings
 
@@ -77,13 +79,13 @@ Settings live in the `Endpoint Object Squattability` group.
   `CreateSymbolicLinkObject` and `CreateDirectoryObject` (and `Ex`). Mailslots, keyed
   events, symbolic links and object directories are reported under the `other` kind, and
   only when their security descriptor is resolved as squattable.
-- When this plugin gathers facts from the UI, an endpoint operand is read only from the
-  protocol-sequence posture of the binary: `RpcEpRegister` itself carries no literal
+- When the plugin's own command gathers the facts, an endpoint operand is read only from
+  the protocol-sequence posture of the binary: `RpcEpRegister` itself carries no literal
   endpoint, so a dynamic endpoint is inferred when the binary binds only dynamic protocol
   sequences, and reported at medium severity. A caller that supplies a resolved endpoint
   operand (for example from a value-set analysis) can mark it dynamic outright.
-- The security-descriptor posture from the UI is a conservative read of the operand: a NULL
-  constant is reported; a non-NULL constant `SECURITY_ATTRIBUTES` pointer is read from the
+- The command reads the security-descriptor operand conservatively: a NULL constant is
+  reported; a non-NULL constant `SECURITY_ATTRIBUTES` pointer is read from the
   binary, and its `lpSecurityDescriptor` field decides (non-NULL is an explicit descriptor,
   NULL in read-only data is a NULL descriptor, NULL in writable data or an unreadable field
   is left unresolved); a descriptor computed through a variable, including a stack
@@ -95,7 +97,7 @@ Settings live in the `Endpoint Object Squattability` group.
   (a review row).
 - The namespace of a named object is read from a resolved name prefix; named pipes and ALPC
   ports are treated as machine-global regardless of any prefix. An unresolved name is
-  reported conservatively rather than dropped.
+  still reported, at the severity a shared-namespace name gets.
 
 ## Prior art
 
@@ -161,8 +163,7 @@ The core has line and branch coverage of at least 90 percent (enforced by `fail_
 
 ## License
 
-This plugin is under the MIT License (see [LICENSE](LICENSE)). It bundles two pieces of
-third-party material, each with its notice:
+The repository bundles two pieces of third-party material, each with its notice:
 
 - `.github/workflows/release.yml` is Vector 35's sample plugin release workflow
   ([Vector35/sample_plugin](https://github.com/Vector35/sample_plugin)), copied unmodified;

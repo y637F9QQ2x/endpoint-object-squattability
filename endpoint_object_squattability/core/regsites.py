@@ -7,8 +7,8 @@ This module reads the ``registrations`` surface: the ``RpcEpRegister`` /
 (dynamic-endpoint) protocol-sequence calls.  It parses the
 caller-supplied facts into :class:`~.model.RegSite` values and classifies each
 endpoint-mapper registration for the ``EPM-dynamic-first-writer`` posture, correlating the
-registration with the binary-wide protocol-sequence inventory (the cross-component signal
-no single call site carries).
+registration with the binary-wide protocol-sequence inventory (an unresolved endpoint is
+inferred dynamic when the binary binds only dynamic protocol sequences).
 """
 
 from __future__ import annotations
@@ -173,8 +173,8 @@ def _bounded(items: object, cap: int, where: str) -> Tuple[list, Optional[str]]:
 def parse_registrations(raw: object, where: str = "registrations") -> Tuple[Tuple[RegSite, ...], Optional[str]]:
     """Validate the registration facts into a tuple of :class:`~.model.RegSite`.
 
-    Returns the sites and an optional truncation note (never ``None`` data dropped
-    silently).  Raises :class:`~.errors.ParseError` on any malformed entry.
+    Returns the sites and an optional truncation note; truncated input always produces a
+    note.  Raises :class:`~.errors.ParseError` on any malformed entry.
     """
     bounded, note = _bounded(raw, MAX_SITES, where)
     sites = tuple(_parse_site(item, f"{where}[{index}]") for index, item in enumerate(bounded))

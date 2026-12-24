@@ -192,7 +192,7 @@ def _bounded(items: object, cap: int, where: str) -> Tuple[list, Optional[str]]:
 def parse_objects(raw: object, where: str = "objects") -> Tuple[Tuple[ObjSite, ...], Optional[str]]:
     """Validate the object-creation facts into a tuple of :class:`~.model.ObjSite`.
 
-    Returns the sites and an optional truncation note (never data dropped silently).
+    Returns the sites and an optional truncation note; truncated input always produces a note.
     Raises :class:`~.errors.ParseError` on any malformed entry.
     """
     bounded, note = _bounded(raw, MAX_SITES, where)

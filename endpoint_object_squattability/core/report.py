@@ -1,10 +1,11 @@
 """Assemble and render the squattability map.
 
-:func:`analyze` is the one-call entry the adapter and the orchestrator use: it parses the
-caller-supplied endpoint-registration and object-creation facts, classifies both surfaces
-and returns a :class:`~.model.Report`.  :func:`map_squattability` returns the same result
-as a JSON-ready structure.  The rendering helpers show the map as Markdown or plain text.
-All of them raise only :class:`~.errors.ParseError` on bad input.
+:func:`analyze` is the one-call entry for the adapter and for any caller outside Binary
+Ninja that supplies the same facts as a dict: it parses the endpoint-registration and
+object-creation facts, classifies both surfaces and returns a :class:`~.model.Report`.
+:func:`map_squattability` returns the same result as a JSON-ready structure.  The
+rendering helpers show the map as Markdown or plain text.  All of them raise only
+:class:`~.errors.ParseError` on bad input.
 """
 
 from __future__ import annotations
@@ -189,7 +190,7 @@ def analyze(raw: object, budget: Optional[WorkBudget] = None) -> Report:
 
 
 def map_squattability(raw: object) -> Dict[str, Any]:
-    """Analyze ``raw`` and return the JSON-ready summary (the orchestrator tool result)."""
+    """Analyze ``raw`` and return its JSON-ready summary (:func:`to_summary` of the report)."""
     return to_summary(analyze(raw))
 
 

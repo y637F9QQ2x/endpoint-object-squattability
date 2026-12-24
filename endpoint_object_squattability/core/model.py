@@ -66,7 +66,7 @@ __all__ = (
     "render_name",
 )
 
-# --------------------------------------------------------------------------- surfaces
+# Surfaces
 
 SURFACE_ENDPOINT = "endpoint"
 """The RPC endpoint-registration surface (RpcEpRegister, RpcServerUseProtseq[Ep])."""
@@ -74,7 +74,7 @@ SURFACE_OBJECT = "object"
 """The named-object creation surface (named pipe, ALPC port, event, section, ...)."""
 SURFACES: Tuple[str, ...] = (SURFACE_ENDPOINT, SURFACE_OBJECT)
 
-# --------------------------------------------------------------------------- endpoint posture
+# Endpoint posture
 
 EP_FIXED = "fixed"
 """The endpoint is a fixed, well-known string (RpcServerUseProtseqEp with an endpoint)."""
@@ -84,7 +84,7 @@ EP_UNKNOWN = "unknown"
 """The endpoint posture of this site could not be resolved from the operand."""
 EP_POSTURES: Tuple[str, ...] = (EP_FIXED, EP_DYNAMIC, EP_UNKNOWN)
 
-# --------------------------------------------------------------------------- security descriptor
+# Security descriptor
 
 SD_NULL = "null"
 """A NULL SECURITY_ATTRIBUTES / security descriptor: the object gets the token default DACL."""
@@ -96,7 +96,7 @@ SD_UNKNOWN = "unknown"
 """The security-descriptor operand could not be resolved."""
 SD_POSTURES: Tuple[str, ...] = (SD_NULL, SD_PERMISSIVE, SD_PRESENT, SD_UNKNOWN)
 
-# --------------------------------------------------------------------------- object kinds
+# Object kinds
 
 OBJ_PIPE = "pipe"
 OBJ_PORT = "port"
@@ -119,7 +119,7 @@ OBJECT_KINDS: Tuple[str, ...] = (
     OBJ_OTHER,
 )
 
-# --------------------------------------------------------------------------- verdict categories
+# Verdict categories
 
 CATEGORY_EPM = "EPM-dynamic-first-writer"
 """A dynamic RPC endpoint registered with no fixed endpoint: the EPM hands clients the
@@ -128,9 +128,9 @@ CATEGORY_PIPE = "pipe-without-FIRST_PIPE_INSTANCE"
 """A named pipe server created without FILE_FLAG_FIRST_PIPE_INSTANCE: a process that
 pre-creates the pipe keeps the instance and its DACL, and the server joins it."""
 CATEGORY_OBJECT = "port/object-without-SD"
-"""An ALPC port or named event, section, mutex, semaphore or timer created with a NULL or
-permissive security descriptor in a shared namespace: a lower-privileged process can
-pre-create or open the name."""
+"""An ALPC port or named event, section, mutex, semaphore, timer or job object created with
+a NULL or permissive security descriptor in a shared namespace: a lower-privileged process
+can pre-create or open the name."""
 CATEGORIES: Tuple[str, ...] = (CATEGORY_EPM, CATEGORY_PIPE, CATEGORY_OBJECT)
 
 SEVERITIES: Tuple[str, ...] = ("high", "medium", "low")
@@ -139,7 +139,7 @@ _SURFACE_OF_CATEGORY: Mapping[str, str] = MappingProxyType(
     {CATEGORY_EPM: SURFACE_ENDPOINT, CATEGORY_PIPE: SURFACE_OBJECT, CATEGORY_OBJECT: SURFACE_OBJECT}
 )
 
-# --------------------------------------------------------------------------- limits
+# Limits
 
 MAX_ADDRESS = (1 << 64) - 1
 """Addresses are 64-bit unsigned."""
@@ -287,7 +287,7 @@ def _check_optional_bool(value: object, what: str) -> Optional[bool]:
     return value
 
 
-# --------------------------------------------------------------------------- endpoint sites
+# Endpoint sites
 
 
 @dataclass(frozen=True)
@@ -316,7 +316,7 @@ class RegSite:
             raise ValueError(f"endpoint_posture must be one of {', '.join(EP_POSTURES)}")
 
 
-# --------------------------------------------------------------------------- object sites
+# Object sites
 
 
 @dataclass(frozen=True)
@@ -360,7 +360,7 @@ class ObjSite:
                 raise ValueError(f"max_instances must be None or an integer from 0 to {MAX_INSTANCES}")
 
 
-# --------------------------------------------------------------------------- the squattability row
+# The squattability row
 
 
 @dataclass(frozen=True)
@@ -408,7 +408,7 @@ class SquatRow:
         )
 
 
-# --------------------------------------------------------------------------- the report
+# The report
 
 
 @dataclass(frozen=True)
