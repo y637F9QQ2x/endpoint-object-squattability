@@ -28,8 +28,8 @@ Each tracked site is classified into one of three categories:
 The analysis core is pure Python. It takes the facts a caller gathers from Binary Ninja
 (the endpoint-registration and protocol-sequence call sites, and the named-object creation
 sites, each with whatever creation-flag and security-descriptor operands the caller could
-resolve; the plugin's own command reads constants at the call site, see Limitations) and
-produces one squattability map. The core never reads bytes, so a caller outside Binary
+resolve) and produces one squattability map. The plugin's own command reads only constants
+at the call site (see Limitations). The core never reads bytes, so a caller outside Binary
 Ninja can run it on the same facts passed as a dict
 (`{"registrations": [...], "objects": [...]}`).
 
@@ -48,7 +48,7 @@ and shows the squattability map as a Markdown report grouped by category, most s
 first. Each row names the function that contains the site. The report is also written to
 the log.
 
-A binary with no squattable site reports no rows. Each surface is read up to 65,536 sites,
+A binary with no squattable site reports no rows. At most 65,536 sites are read per surface,
 and the map keeps at most 65,536 rows, dropping the least severe first (`MAX_SITES` and
 `MAX_ROWS` in `core/model.py`). When a cap is reached, or a scan budget stops the analysis
 early, the report prints its counts as `at least N`.
