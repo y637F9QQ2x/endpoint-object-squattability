@@ -2,10 +2,15 @@
 
 A Binary Ninja helper that maps first-writer squattability across a compiled Windows
 binary's two shared-namespace surfaces: the RPC endpoint-mapper registrations and the
-named-object creation sites. It lists the registrations and named objects in the binary
-that a lower-privileged process can pre-create, or win by registering first.
+named-object creation sites. It lists the registrations and object creation sites whose
+resolved operands let a lower-privileged process pre-create the name or win by registering
+first, plus low-severity review rows for sites whose operands it could not resolve. A row
+is a lead to check by hand, not a confirmed finding: an object whose name operand could not
+be resolved is listed even when it later turns out to have no name (see Limitations).
 
-Each tracked site is classified into one of three categories:
+Each reported row falls into one of three categories (a tracked site that matches none of
+them, such as a protocol-sequence call or an object whose name operand is read as NULL,
+produces no row):
 
 - `EPM-dynamic-first-writer`: an `RpcEpRegister` or `RpcEpRegisterNoReplace` advertises a
   dynamic endpoint with no fixed endpoint, so the endpoint mapper hands clients the first
@@ -84,6 +89,10 @@ Settings live in the `Endpoint Object Squattability` group.
   endpoint, so a dynamic endpoint is inferred when the binary binds only dynamic protocol
   sequences, and reported at medium severity. A caller that supplies a resolved endpoint
   operand (for example from a value-set analysis) can mark it dynamic outright.
+- The protocol-sequence posture is read from the callee name only: every
+  `RpcServerUseProtseqEp` call counts as a fixed endpoint, even one whose `Endpoint`
+  argument is NULL. A binary that binds only through such calls therefore gets no
+  `EPM-dynamic-first-writer` row for its `RpcEpRegister` sites.
 - The command reads the security-descriptor operand conservatively: a NULL constant is
   reported; a non-NULL constant `SECURITY_ATTRIBUTES` pointer is read from the
   binary, and its `lpSecurityDescriptor` field decides (non-NULL is an explicit descriptor,
@@ -98,6 +107,25 @@ Settings live in the `Endpoint Object Squattability` group.
 - The namespace of a named object is read from a resolved name prefix; named pipes and ALPC
   ports are treated as machine-global regardless of any prefix. An unresolved name is
   still reported, at the severity a shared-namespace name gets.
+- A name operand is resolved only when it is a constant at the call site. A NULL name that
+  reaches the call through a local variable (the compiler often keeps the zero in a
+  register or a variable that High Level IL prints as `lpName = nullptr` before the call),
+  or a NULL `ObjectName` inside a stack `OBJECT_ATTRIBUTES`, reads as an unresolved name,
+  so an unnamed object can be listed as "a name". On Windows system DLLs this produced
+  false object rows (an unnamed section reported at medium, an unnamed event as a review
+  row).
+- A name built at run time is not resolved even when its format string fixes the prefix.
+  The WIL `ProcessLocalStorageData` mutex and semaphore, named from
+  `Local\SM0:%lu:%lu:%hs` (session local and process-id scoped), were reported as "unknown
+  namespace" at medium severity in each measured binary that links that helper; in one
+  measured set of Windows binaries they were 8 of the 15 medium rows.
+- A row gives the call site and its posture. The same leads (for
+  example `RpcServerUseProtseqW` with no `RpcServerUseProtseqEp*` plus `RpcEpRegisterW`,
+  or a named global event string) are also visible in the import table and the strings
+  view, and a row does not print a name it could not resolve.
+- Measured on x64 Windows system DLLs and executables only; other architectures are
+  untested. No named-pipe site was reachable in the measured facts, so the
+  `pipe-without-FIRST_PIPE_INSTANCE` category has not been checked on real files.
 
 ## Prior art
 
